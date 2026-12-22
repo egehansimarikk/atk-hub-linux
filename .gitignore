@@ -1,0 +1,13 @@
+# Build output
+/target/
+
+# Extracted ATK HUB vendor bundles (local analysis only, never publish)
+/app/
+/main/
+
+# Logs, except the two captures that docs and code comments refer to
+*.log
+!/baseline.log
+!/probe/probe.log
+
+.DS_Store

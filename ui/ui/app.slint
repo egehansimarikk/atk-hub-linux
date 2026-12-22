@@ -1,0 +1,1222 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { AppState, I18n, StageVM, BindingVM, ButtonVM, PresetVM, MacroVM, MacroEventVM, ScanVM, LinkKind, TestButtonVM } from "state.slint";
+import { Tone, GlassText, Backdrop, GlassFill, NavItem, Dot, Chip, LinkBadge, LinkIcons, AtkSwitch, AtkButton, CopyReportButton, PageIn, Toast, OsdCard } from "widgets.slint";
+import { HomePage, DashboardPage, DpiPage, PerformancePage, ButtonsPage, ProfilesPage, SettingsPage, MacrosPage, TestingPage } from "pages.slint";
+
+export { AppState, I18n, StageVM, BindingVM, ButtonVM, PresetVM, MacroVM, MacroEventVM, ScanVM, LinkKind, TestButtonVM }
+
+// Frameless-window caption button: 46 px wide, crisp hover fill (red tint for close).
+component WinBtn inherits Rectangle {
+    in property <int> kind;          // 0 minimize, 1 maximize, 2 restore, 3 close
+    callback clicked();
+    width: 46px;
+    background: ta.has-hover ? (root.kind == 3 ? #e5484d.transparentize(ta.pressed ? 0.35 : 0.2) : Tone.on-surface.transparentize(ta.pressed ? 0.84 : 0.9)) : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    property <color> ink: ta.has-hover && root.kind == 3 ? #ffffff : Tone.on-surface;
+    Image {
+        source: root.kind == 0 ? @image-url("../assets/icons/minus.svg") : (root.kind == 1 ? @image-url("../assets/icons/square.svg") : (root.kind == 2 ? @image-url("../assets/icons/copy.svg") : @image-url("../assets/icons/x.svg")));
+        width: root.kind == 1 || root.kind == 2 ? 14px : 16px;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.ink;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "ATK Hub Linux";
+    icon: @image-url("../assets/atk-hub-linux.svg");
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 720px;
+    min-height: 560px;
+    background: Tone.surface;
+    no-frame: true;
+
+    in-out property <int> page: 7;   // 7 = Ana Sayfa
+    property <bool> compact: self.width < 900px;
+    property <bool> narrow: self.width < 1100px;
+    // sidebar is hidden on Ana Sayfa and slides in for every other page
+    property <bool> side-on: root.page != 7;
+    property <length> side-full: root.compact ? 72px : 236px;
+    property <length> side-w: root.side-on ? root.side-full : 0px;
+    animate side-w { duration: 210ms; easing: ease-in-out; }
+    property <length> bar-h: 36px;
+    // every page change (sidebar, Home button, goto, history) is reported so Rust can keep back/forward stacks
+    changed page => {
+        AppState.page-changed(root.page);
+        root.prof-open = false;
+        root.dev-open = false;
+    }
+    // device picker popover (sidebar summary row); mutually exclusive with prof-open
+    property <bool> dev-open: false;
+    // "+ Cihaz Ekle" dialog; opening it triggers exactly one manual scan
+    property <bool> add-open: false;
+    // quick profile switcher popover (sidebar)
+    property <bool> prof-open: false;
+    // 0 = closed, 1 = open. The flyouts stay mounted and follow these, so closing animates too;
+    // clicks are gated on the *-open flags, so a flyout that is fading out can't be hit.
+    property <float> dev-t: root.dev-open && root.side-on ? 1.0 : 0.0;
+    property <float> prof-t: root.prof-open && root.side-on ? 1.0 : 0.0;
+    animate dev-t, prof-t { duration: 220ms; easing: ease-out; }
+    property <length> summary-h: root.compact ? 56px : 66px;
+    property <length> prof-h: 40px;
+    // receiver icon only while the wireless link is known; the plug covers the cable and "nothing connected"
+    property <image> link-icon: AppState.link-kind == LinkKind.wireless ? LinkIcons.wireless : LinkIcons.wired;
+    property <color> link-ink: AppState.conn-state == 4 ? Tone.good : (AppState.conn-state == 3 ? Tone.warn : Tone.bad);
+    property <color> batt-ink: AppState.battery-pct >= 0 && AppState.battery-pct < 20 ? Tone.bad : Tone.on-surface;
+
+    // Called from Rust at startup when the config pins a theme (0 = system, 1 = light, 2 = dark).
+    public function apply-theme(t: int) {
+        if t == 1 {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.dark;
+        }
+    }
+
+    // Mirror the window size so glass surfaces can align their slice of the blurred wallpaper.
+    init => {
+        Backdrop.w = root.width;
+        Backdrop.h = root.height;
+    }
+    changed width => {
+        Backdrop.w = root.width;
+        AppState.window-geometry-changed();
+    }
+    changed height => {
+        Backdrop.h = root.height;
+        AppState.window-geometry-changed();
+    }
+
+    // ---- status toast: shows for ~3.5 s when a write succeeds / fails / is a dry-run preview ----
+    property <string> status: AppState.status-line;
+    property <int> tone: 0;
+    property <bool> toast-on: false;
+    changed status => {
+        root.tone = AppState.classify-status(root.status);
+        root.toast-on = root.tone > 0;
+    }
+    // UI-only one-shot timer that hides the toast; it has nothing to do with the dongle
+    Timer {
+        interval: 3500ms;
+        running: root.toast-on;
+        triggered => { root.toast-on = false; }
+    }
+
+    // ---- OSD fallback card (no layer-shell, no notification service): one-shot UI timer, like the toast ----
+    property <int> osd-serial: AppState.osd-serial;
+    property <bool> osd-on: false;
+    changed osd-serial => {
+        root.osd-on = true;
+        osd-hide.restart();
+    }
+    osd-hide := Timer {
+        interval: 2500ms;
+        running: root.osd-on;
+        triggered => { root.osd-on = false; }
+    }
+
+    // sliding nav highlight: row of the selected page (list order below)
+    property <int> nav-slot: root.page == 0 ? 0 : (root.page == 4 ? 1 : (root.page == 6 ? 2 : (root.page == 1 ? 3 : (root.page == 2 ? 4 : (root.page == 3 ? 5 : (root.page == 8 ? 6 : 7))))));
+
+    // Sharp wallpaper on the canvas (both themes); glass surfaces draw the same crisp slice under their tint.
+    if AppState.bg-visible: Image {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        source: AppState.bg-sharp;
+        image-fit: cover;
+    }
+
+    // Explicit geometry: the window size no longer depends on this layout's
+    // content, which breaks the width -> compact -> sidebar width loop.
+    HorizontalLayout {
+        x: 0px;
+        y: root.bar-h;
+        width: root.width;
+        height: root.height - root.bar-h;
+        // ---------------------------------------------------------- sidebar
+        Rectangle {
+            width: root.side-w;
+            clip: true;
+            visible: root.side-w > 0.5px;
+            Rectangle {
+            x: 0px;
+            width: root.side-full;
+            opacity: root.side-w / root.side-full;
+            GlassFill {
+                tint: Tone.glass-strong;
+                radius: 0px;
+            }
+            // hairline between sidebar and canvas
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Tone.border;
+            }
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 14px;
+                spacing: 10px;
+
+                // Row 1: device summary (battery + link icons, model name) -> Genel Bakış
+                Rectangle {
+                    height: root.summary-h;
+                    border-radius: 10px;
+                    background: sm.has-hover || root.dev-open ? Tone.container-high : Tone.field;
+                    border-width: 1px;
+                    border-color: root.dev-open ? Tone.primary.transparentize(0.4) : (sm.has-hover ? Tone.on-surface.transparentize(0.7) : Tone.border);
+                    animate background { duration: 120ms; easing: ease-out; }
+                    animate border-color { duration: 220ms; easing: ease-out; }
+                    if !root.compact: VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: AppState.battery-pct >= 0 ? AppState.battery-pct + "%" : "—";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: root.batt-ink;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 18px;
+                                Image {
+                                    source: @image-url("../assets/icons/battery.svg");
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: root.batt-ink;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Rectangle {
+                                width: 18px;
+                                Image {
+                                    source: root.link-icon;
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: root.link-ink;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: AppState.device-name;
+                                font-size: 14px;
+                                font-weight: 800;
+                                color: Tone.on-surface;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Rectangle {
+                                width: 16px;
+                                Image {
+                                    source: @image-url("../assets/icons/chevron-right.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: Tone.muted;
+                                    transform-rotation: root.dev-t * 180deg;
+                                }
+                            }
+                        }
+                    }
+                    if root.compact: VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Image {
+                                source: root.link-icon;
+                                width: 16px;
+                                height: 16px;
+                                colorize: root.link-ink;
+                            }
+                        }
+                        Text {
+                            text: AppState.battery-pct >= 0 ? I18n.t("%" + AppState.battery-pct, AppState.battery-pct + "%") : "—";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: root.batt-ink;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    sm := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.dev-open = !root.dev-open;
+                            root.prof-open = false;
+                        }
+                    }
+                }
+
+                // Row 2: quick profile switcher (opens the popover drawn below)
+                Rectangle {
+                    height: root.prof-h;
+                    border-radius: 10px;
+                    background: pt.has-hover || root.prof-open ? Tone.container-high : Tone.field;
+                    border-width: 1px;
+                    border-color: root.prof-open ? Tone.primary.transparentize(0.4) : (pt.has-hover ? Tone.on-surface.transparentize(0.7) : Tone.border);
+                    animate background { duration: 120ms; easing: ease-out; }
+                    animate border-color { duration: 220ms; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: root.compact ? 0px : 12px;
+                        padding-right: root.compact ? 0px : 10px;
+                        spacing: 6px;
+                        Text {
+                            text: root.compact ? (AppState.active-profile >= 0 ? "" + (AppState.active-profile + 1) : "—") : (AppState.active-profile >= 0 ? AppState.profile-names[AppState.active-profile] : "—");
+                            font-size: root.compact ? 14px : 13px;
+                            font-weight: 700;
+                            color: Tone.primary;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-alignment: root.compact ? center : left;
+                            horizontal-stretch: 1;
+                        }
+                        if !root.compact: Rectangle {
+                            width: 16px;
+                            Image {
+                                source: @image-url("../assets/icons/chevron-right.svg");
+                                width: 16px;
+                                height: 16px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Tone.muted;
+                                transform-rotation: root.prof-t * 180deg;
+                            }
+                        }
+                    }
+                    pt := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.prof-open = !root.prof-open;
+                            root.dev-open = false;
+                        }
+                    }
+                }
+
+                // navigation (scrolls instead of clipping on short windows)
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 96px;
+                    Rectangle {
+                        height: 8 * 42px;
+                        // highlight pill + accent bar slide between rows (row 38 px + 4 px spacing)
+                        Rectangle {
+                            x: 0px;
+                            y: root.nav-slot * 42px;
+                            width: parent.width;
+                            height: 38px;
+                            border-radius: 8px;
+                            background: Tone.primary-soft;
+                            animate y { duration: 220ms; easing: ease-in-out; }
+                        }
+                        Rectangle {
+                            x: 0px;
+                            y: root.nav-slot * 42px + 9px;
+                            width: 3px;
+                            height: 20px;
+                            border-radius: 2px;
+                            background: Tone.primary;
+                            animate y { duration: 220ms; easing: ease-in-out; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 0*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/layout-dashboard.svg");
+                            label: I18n.t("Genel Bakış", "Overview");
+                            compact: root.compact;
+                            selected: root.page == 0;
+                            clicked => { root.page = 0; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 1*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/mouse-pointer-click.svg");
+                            label: I18n.t("Tuş Atama", "Key Bindings");
+                            compact: root.compact;
+                            selected: root.page == 4;
+                            clicked => { root.page = 4; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 2*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/play.svg");
+                            label: I18n.t("Makro", "Macros");
+                            compact: root.compact;
+                            selected: root.page == 6;
+                            clicked => { root.page = 6; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 3*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/crosshair.svg");
+                            label: I18n.t("DPI Ayarları", "DPI");
+                            compact: root.compact;
+                            selected: root.page == 1;
+                            clicked => { root.page = 1; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 4*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/sliders-horizontal.svg");
+                            label: I18n.t("Parametreler", "Parameters");
+                            compact: root.compact;
+                            selected: root.page == 2;
+                            clicked => { root.page = 2; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 5*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/layers.svg");
+                            label: I18n.t("Profiller", "Profiles");
+                            compact: root.compact;
+                            selected: root.page == 3;
+                            clicked => { root.page = 3; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 6*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/activity.svg");
+                            label: I18n.t("Test Merkezi", "Testing");
+                            compact: root.compact;
+                            selected: root.page == 8;
+                            clicked => { root.page = 8; }
+                        }
+                        NavItem {
+                            sliding: true;
+                            x: 0px;
+                            y: 7*42px;
+                            width: parent.width;
+                            icon: @image-url("../assets/icons/palette.svg");
+                            label: I18n.t("Görünüm", "Appearance");
+                            compact: root.compact;
+                            selected: root.page == 5;
+                            clicked => { root.page = 5; }
+                        }
+                    }
+                }
+
+                // footer: always visible (fixed height, never shrunk by the nav list)
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: root.compact ? center : start;
+                        Chip {
+                            text: AppState.writes-enabled ? (root.compact ? I18n.t("CANLI", "LIVE") : I18n.t("Canlı Yazma", "Live Writes")) : (root.compact ? I18n.t("DENEME", "DRY") : I18n.t("Deneme Modu", "Dry-run Mode"));
+                            tint: AppState.writes-enabled ? Tone.bad : Tone.warn;
+                        }
+                    }
+                    NavItem {
+                        icon: @image-url("../assets/icons/terminal.svg");
+                        label: I18n.t("Geliştirici Logu", "Developer Log");
+                        compact: root.compact;
+                        selected: AppState.log-open;
+                        clicked => { AppState.log-open = !AppState.log-open; }
+                    }
+                    if AppState.tray-available && !root.compact: AtkSwitch {
+                        text: I18n.t("Tepsiye küçült", "Minimize to tray");
+                        checked <=> AppState.close-to-tray;
+                        toggled => { AppState.close-to-tray-changed(self.checked); }
+                    }
+                    if !root.compact: AtkSwitch {
+                        text: I18n.t("Koyu tema", "Dark theme");
+                        checked: Palette.color-scheme != ColorScheme.light;
+                        toggled => {
+                            Palette.color-scheme = self.checked ? ColorScheme.dark : ColorScheme.light;
+                            AppState.theme-changed(self.checked);
+                        }
+                    }
+                    if root.compact: AtkSwitch {
+                        checked: Palette.color-scheme != ColorScheme.light;
+                        toggled => {
+                            Palette.color-scheme = self.checked ? ColorScheme.dark : ColorScheme.light;
+                            AppState.theme-changed(self.checked);
+                        }
+                    }
+                }
+            }
+
+        }
+
+            }
+
+        // ---------------------------------------------------------- content
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.page == 7: HomePage {
+                vertical-stretch: 1;
+                goto(p) => { root.page = p; }
+                add-device-requested => {
+                    root.dev-open = false;
+                    root.add-open = true;
+                    AppState.scan-devices();
+                }
+            }
+            if root.page != 7: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: root.compact ? 16px : 24px;
+                    if root.page == 0: PageIn {
+                        DashboardPage { narrow: root.narrow; }
+                    }
+                    if root.page == 1: PageIn {
+                        DpiPage { }
+                    }
+                    if root.page == 2: PageIn {
+                        PerformancePage { narrow: root.narrow; }
+                    }
+                    if root.page == 4: PageIn {
+                        ButtonsPage { narrow: root.narrow; }
+                    }
+                    if root.page == 5: PageIn {
+                        SettingsPage { }
+                    }
+                    if root.page == 6: PageIn {
+                        MacrosPage { }
+                    }
+                    if root.page == 8: PageIn {
+                        TestingPage { narrow: root.narrow; }
+                    }
+                    if root.page == 3: PageIn {
+                        ProfilesPage { narrow: root.narrow; }
+                    }
+                }
+            }
+
+            // developer log drawer: raw TX/RX frames live here, not on the Dashboard
+            if AppState.log-open: Rectangle {
+                height: 210px;
+                GlassFill {
+                    tint: Tone.glass-strong;
+                    radius: 0px;
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Tone.border;
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    padding-top: 10px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        GlassText {
+                            overflow: elide;
+                            text: I18n.t("Geliştirici Logu · ham TX/RX kareleri ve deneme modu planları (yeniden eskiye)", "Developer Log · raw TX/RX frames and dry-run plans (newest first)");
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Tone.muted;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        CopyReportButton { }
+                        Rectangle {
+                            width: 16px;
+                            Image {
+                                source: @image-url("../assets/icons/x.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Tone.muted;
+                            }
+                            TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { AppState.log-open = false; }
+                            }
+                        }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for line in AppState.activity: Text {
+                                text: line;
+                                font-family: "monospace";
+                                font-size: 11px;
+                                color: Tone.muted;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- profile flyout (floats right of the sidebar)
+    // Scrim closes it on any outside click; rows use the normal AppState.switch-profile path
+    // (dry-run without --enable-writes, write + read-back + toast with it).
+    if (root.prof-open || root.dev-open) && root.side-on: TouchArea {
+        x: 0px;
+        y: root.bar-h;
+        width: root.width;
+        height: root.height - root.bar-h;
+        clicked => {
+            root.prof-open = false;
+            root.dev-open = false;
+        }
+    }
+    // ---------------------------------------------------------- device flyout (Cihaz Seç)
+    Rectangle {
+        visible: root.dev-t > 0.01;
+        opacity: root.dev-t;
+        // slides out from the sidebar edge
+        x: root.side-w + 8px - (1.0 - root.dev-t) * 12px;
+        y: root.bar-h + 14px;
+        width: 280px;
+        height: 24px + 28px + 8px + 72px + 8px + 34px;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Tone.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 8px;
+        GlassFill {
+            tint: Tone.glass-pop;
+            radius: 14px;
+        }
+        TouchArea { enabled: root.dev-open; }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 28px;
+                GlassText {
+                    text: I18n.t("Cihaz Seç", "Select Device");
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: dl-t.preferred-width + 28px;
+                    border-radius: 8px;
+                    background: dl.has-hover ? Tone.container-high : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 2px;
+                        dl-t := GlassText {
+                            text: I18n.t("Cihaz Listesi", "Device List");
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: dl.has-hover ? Tone.on-surface : Tone.muted;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 16px;
+                            Image {
+                                source: @image-url("../assets/icons/chevron-right.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: dl.has-hover ? Tone.on-surface : Tone.muted;
+                            }
+                        }
+                    }
+                    dl := TouchArea {
+                        enabled: root.dev-open;
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.dev-open = false;
+                            root.page = 7;
+                        }
+                    }
+                }
+            }
+            // active device card
+            Rectangle {
+                height: 72px;
+                border-radius: 10px;
+                background: dc.has-hover ? Tone.container-high : Tone.on-surface.transparentize(0.94);
+                border-width: 1px;
+                border-color: Tone.primary;
+                animate background { duration: 120ms; easing: ease-out; }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 52px;
+                        Image {
+                            source: AppState.mouse-user-ok ? AppState.mouse-user-thumb : (AppState.mouse-white ? @image-url("../assets/mouse-white-thumb.png") : @image-url("../assets/mouse-black-thumb.png"));
+                            width: 48px;
+                            height: 48px;
+                            image-fit: contain;
+                            image-rendering: smooth;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            GlassText {
+                                text: AppState.battery-pct >= 0 ? AppState.battery-pct + "%" : "—";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.batt-ink;
+                                vertical-alignment: center;
+                            }
+                            Image {
+                                source: @image-url("../assets/icons/battery.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: root.batt-ink;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            LinkBadge { tint: root.link-ink; }
+                            if AppState.link-kind == LinkKind.unknown: Image {
+                                source: root.link-icon;
+                                width: 16px;
+                                height: 16px;
+                                colorize: root.link-ink;
+                            }
+                        }
+                        GlassText {
+                            text: AppState.device-name;
+                            font-size: 14px;
+                            font-weight: 800;
+                            color: Tone.on-surface;
+                            overflow: elide;
+                        }
+                    }
+                }
+                dc := TouchArea {
+                    enabled: root.dev-open;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.dev-open = false;
+                        root.page = 0;
+                    }
+                }
+            }
+            // + Cihaz Ekle: opens the dialog, which runs one manual scan
+            Rectangle {
+                height: 34px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Tone.border;
+                background: ad.has-hover ? Tone.container-high : transparent;
+                animate background { duration: 120ms; easing: ease-out; }
+                GlassText {
+                    text: "+ " + I18n.t("Cihaz Ekle", "Add Device");
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: ad.has-hover ? Tone.on-surface : Tone.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                ad := TouchArea {
+                    enabled: root.dev-open;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.dev-open = false;
+                        root.add-open = true;
+                        AppState.scan-devices();
+                    }
+                }
+            }
+        }
+    }
+    // ---------------------------------------------------------- Add Device dialog (one manual scan per open / "Tekrar tara")
+    if root.add-open: TouchArea {
+        x: 0px;
+        y: root.bar-h;
+        width: root.width;
+        height: root.height - root.bar-h;
+        clicked => { root.add-open = false; }
+    }
+    if root.add-open: Rectangle {
+        width: min(400px, root.width - 32px);
+        // slack for messages that may wrap onto a second line
+        height: dlg-col.preferred-height + (AppState.scan-results.length == 0 ? 28px : 0px);
+        x: (root.width - self.width) / 2;
+        y: root.bar-h + 40px;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Tone.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 8px;
+        GlassFill {
+            tint: Tone.glass-pop;
+            radius: 14px;
+        }
+        TouchArea { }
+        dlg-col := VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                height: 28px;
+                GlassText {
+                    text: I18n.t("Cihaz Ekle", "Add Device");
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                AtkButton {
+                    text: I18n.t("Kapat", "Close");
+                    clicked => { root.add-open = false; }
+                }
+            }
+            if AppState.scan-state == 1: GlassText {
+                text: I18n.t("Taranıyor…", "Scanning…");
+                font-size: 12px;
+                color: Tone.muted;
+                horizontal-alignment: center;
+            }
+            if AppState.scan-state == 3: GlassText {
+                text: I18n.t("Tarama başarısız: ", "Scan failed: ") + AppState.scan-error;
+                font-size: 12px;
+                color: Tone.bad;
+                wrap: word-wrap;
+            }
+            if AppState.scan-state == 2 && AppState.scan-results.length == 0: GlassText {
+                text: I18n.t("Cihaz bulunamadı. Alıcıyı ya da USB kablosunu takıp tekrar tarayın.", "No device found. Plug in the receiver or the USB cable and scan again.");
+                font-size: 12px;
+                color: Tone.muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            for r[i] in AppState.scan-results: Rectangle {
+                height: 54px;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: r.pinned ? Tone.primary : Tone.border;
+                background: Tone.on-surface.transparentize(0.95);
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        GlassText {
+                            text: r.name;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Tone.on-surface;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            vid := TextInput {
+                                text: r.vidpid;
+                                read-only: true;
+                                font-size: 12px;
+                                color: Tone.muted;
+                                width: 70px;
+                            }
+                            GlassText {
+                                text: r.supported ? r.detail : r.detail + " · " + I18n.t("Desteklenmiyor", "Not supported yet");
+                                font-size: 12px;
+                                color: r.supported ? Tone.muted : Tone.warn;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    LinkBadge {
+                        kind: r.link;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if r.supported: AtkButton {
+                        text: r.pinned ? I18n.t("Eklendi", "Added") : I18n.t("Ekle", "Add");
+                        primary: !r.pinned;
+                        enabled: !r.pinned;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { AppState.add-device(r.spec-index); }
+                    }
+                    if !r.supported: AtkButton {
+                        text: I18n.t("Kopyala", "Copy");
+                        y: (parent.height - self.height) / 2;
+                        clicked => {
+                            vid.select-all();
+                            vid.copy();
+                        }
+                    }
+                }
+            }
+            GlassText {
+                text: I18n.t("Çalışmayan veya listede olmayan bir cihaz için raporu kopyalayıp GitHub'da \"Device report\" bildirimine yapıştırın.", "For a device that is missing or not working, copy the report and paste it into a \"Device report\" issue on GitHub.");
+                font-size: 12px;
+                color: Tone.muted;
+                height: 30px;   // two lines; the dialog is sized from preferred heights, which overestimate wrapped text
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                AtkButton {
+                    text: I18n.t("Tekrar tara", "Scan again");
+                    enabled: AppState.scan-state != 1;
+                    clicked => { AppState.scan-devices(); }
+                }
+                CopyReportButton { }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.prof-t > 0.01;
+        opacity: root.prof-t;
+        // slides out from the sidebar edge
+        x: root.side-w + 8px - (1.0 - root.prof-t) * 12px;
+        y: root.bar-h + 14px + root.summary-h + 10px;
+        width: 280px;
+        height: 24px + 28px + AppState.profile-names.length * 52px + 12px;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Tone.border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 8px;
+        GlassFill {
+            tint: Tone.glass-pop;
+            radius: 14px;
+        }
+        // swallow clicks on the card body so they never reach the scrim
+        TouchArea { enabled: root.prof-open; }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 28px;
+                GlassText {
+                    text: I18n.t("Profiller", "Profiles");
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: mg-t.preferred-width + 28px;
+                    border-radius: 8px;
+                    background: mg.has-hover ? Tone.container-high : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 2px;
+                        mg-t := GlassText {
+                            text: I18n.t("Profilleri Yönet", "Manage Profiles");
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: mg.has-hover ? Tone.on-surface : Tone.muted;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 16px;
+                            Image {
+                                source: @image-url("../assets/icons/chevron-right.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: mg.has-hover ? Tone.on-surface : Tone.muted;
+                            }
+                        }
+                    }
+                    mg := TouchArea {
+                        enabled: root.prof-open;
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.prof-open = false;
+                            root.page = 3;
+                        }
+                    }
+                }
+            }
+            for name[i] in AppState.profile-names: Rectangle {
+                height: 44px;
+                border-radius: 10px;
+                background: pr.has-hover ? Tone.container-high : (i == AppState.active-profile ? Tone.on-surface.transparentize(0.94) : transparent);
+                border-width: 1px;
+                border-color: i == AppState.active-profile ? Tone.primary : (pr.has-hover ? Tone.border : transparent);
+                animate background { duration: 120ms; easing: ease-out; }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    GlassText {
+                        text: name;
+                        font-size: 13px;
+                        font-weight: i == AppState.active-profile ? 700 : 600;
+                        color: Tone.on-surface;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 26px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 24px;
+                                border-radius: 7px;
+                                border-width: 1px;
+                                border-color: i == AppState.active-profile ? Tone.primary : Tone.border;
+                                background: i == AppState.active-profile ? Tone.primary-soft : transparent;
+                                GlassText {
+                                    text: "" + (i + 1);
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: i == AppState.active-profile ? Tone.primary : Tone.muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+                pr := TouchArea {
+                    enabled: root.prof-open;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.prof-open = false;
+                        if i != AppState.active-profile {
+                            AppState.switch-profile(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- custom titlebar (no-frame window)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.bar-h;
+        GlassFill {
+            tint: Tone.glass-strong;
+            radius: 0px;
+        }
+        // drag to move; double-click (detected in Rust, see win-drag) toggles maximize. Sits behind the buttons
+        TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    AppState.win-drag();
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            spacing: 8px;
+            // ATK HUB-style pills: each owns a TouchArea above the drag area, so clicks never start drag_window().
+            // Mouse Back / Forward side buttons are handled in Rust (NavHistory) and need no on-screen arrows.
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    height: 28px;
+                    border-radius: 14px;
+                    background: root.page != 7 && hp.has-hover ? Tone.on-surface.transparentize(0.86) : Tone.on-surface.transparentize(0.93);
+                    border-width: 1px;
+                    border-color: root.page != 7 && hp.has-hover ? Tone.on-surface.transparentize(0.65) : Tone.border;
+                    animate background { duration: 120ms; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 14px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 16px;
+                            Image {
+                                source: @image-url("../assets/atk-hub-linux.svg");
+                                width: 16px;
+                                height: 16px;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        Rectangle {
+                            width: 1px;
+                            Rectangle {
+                                height: 12px;
+                                y: (parent.height - self.height) / 2;
+                                background: Tone.border;
+                            }
+                        }
+                        Rectangle {
+                            width: 14px;
+                            Image {
+                                source: @image-url("../assets/icons/corner-up-left.svg");
+                                width: 14px;
+                                height: 14px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: root.page != 7 ? (hp.has-hover ? Tone.on-surface : Tone.muted) : Tone.muted.transparentize(0.6);
+                            }
+                        }
+                        Text {
+                            text: I18n.t("Ana Sayfa", "Home");
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: root.page != 7 ? Tone.on-surface : Tone.muted.transparentize(0.35);
+                            vertical-alignment: center;
+                        }
+                    }
+                    hp := TouchArea {
+                        mouse-cursor: root.page != 7 ? MouseCursor.pointer : MouseCursor.default;
+                        clicked => { root.page = 7; }
+                    }
+                }
+            }
+            if root.page != 7: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Rectangle {
+                    height: 28px;
+                    border-radius: 14px;
+                    background: Tone.primary-soft;
+                    border-width: 1px;
+                    border-color: Tone.primary.transparentize(0.6);
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 5px;
+                        spacing: 8px;
+                        Text {
+                            text: AppState.device-name;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Tone.on-surface;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 20px;
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 10px;
+                                background: xt.has-hover ? Tone.on-surface.transparentize(0.82) : transparent;
+                                Image {
+                                    source: @image-url("../assets/icons/x.svg");
+                                    width: 12px;
+                                    height: 12px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: xt.has-hover ? Tone.on-surface : Tone.muted;
+                                }
+                                xt := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.page = 7; }
+                                }
+                            }
+                        }
+                    }
+                    // tab body: swallows presses so they never reach the drag area
+                    TouchArea { width: parent.width - 30px; }
+                }
+            }
+            if AppState.busy: Dot {
+                y: (parent.height - self.height) / 2;
+                fill: Tone.primary;
+                opacity: mod(animation-tick() / 1ms, 900) < 450 ? 1.0 : 0.3;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            // Ana Sayfa has no sidebar: keep Görünüm and Geliştirici Logu one click away
+            if root.page == 7: HorizontalLayout {
+                spacing: 2px;
+                padding-right: 6px;
+                Rectangle {
+                    width: 30px;
+                    border-radius: 6px;
+                    background: vt.has-hover ? Tone.container-high : transparent;
+                    Image { source: @image-url("../assets/icons/palette.svg"); width: 16px; height: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; colorize: vt.has-hover ? Tone.on-surface : Tone.muted; }
+                    vt := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.page = 5; } }
+                }
+                Rectangle {
+                    width: 30px;
+                    border-radius: 6px;
+                    background: AppState.log-open ? Tone.primary-soft : (lt.has-hover ? Tone.container-high : transparent);
+                    Image { source: @image-url("../assets/icons/terminal.svg"); width: 16px; height: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; colorize: AppState.log-open ? Tone.primary : (lt.has-hover ? Tone.on-surface : Tone.muted); }
+                    lt := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { AppState.log-open = !AppState.log-open; } }
+                }
+            }
+            WinBtn { kind: 0; clicked => { AppState.win-minimize(); } }
+            WinBtn { kind: AppState.win-maximized ? 2 : 1; clicked => { AppState.win-toggle-maximize(); } }
+            WinBtn { kind: 3; clicked => { AppState.win-close(); } }
+        }
+    }
+
+    // ---- edge / corner resize handles (frameless windows have no border to grab) ----
+    if !AppState.win-maximized: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        for h[i] in [
+            { x: 6px, y: 0px, w: root.width - 12px, ht: 4px, d: 0, c: 0 },
+            { x: 6px, y: root.height - 4px, w: root.width - 12px, ht: 4px, d: 1, c: 0 },
+            { x: 0px, y: 6px, w: 4px, ht: root.height - 12px, d: 2, c: 1 },
+            { x: root.width - 4px, y: 6px, w: 4px, ht: root.height - 12px, d: 3, c: 1 },
+            { x: 0px, y: 0px, w: 6px, ht: 6px, d: 4, c: 2 },
+            { x: root.width - 6px, y: 0px, w: 6px, ht: 6px, d: 5, c: 3 },
+            { x: 0px, y: root.height - 6px, w: 6px, ht: 6px, d: 6, c: 3 },
+            { x: root.width - 6px, y: root.height - 6px, w: 6px, ht: 6px, d: 7, c: 2 },
+        ]: TouchArea {
+            x: h.x; y: h.y; width: h.w; height: h.ht;
+            mouse-cursor: h.c == 0 ? MouseCursor.ns-resize : (h.c == 1 ? MouseCursor.ew-resize : (h.c == 2 ? MouseCursor.nwse-resize : MouseCursor.nesw-resize));
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    AppState.win-resize(h.d);
+                }
+            }
+        }
+    }
+
+    // toast overlay, centred over the content area (sidebar is 72 / 236 px wide)
+    Toast {
+        property <length> side: root.side-w;
+        width: min(560px, root.width - self.side - 32px);
+        x: self.side + (root.width - self.side - self.width) / 2;
+        y: root.bar-h + 14px + (1.0 - self.t) * -14px;
+        shown: root.toast-on;
+        text: root.status;
+        tint: root.tone == 2 ? Tone.bad : (root.tone == 3 ? Tone.warn : Tone.good);
+        icon: root.tone == 2 ? @image-url("../assets/icons/x.svg") : (root.tone == 3 ? @image-url("../assets/icons/circle-dashed.svg") : @image-url("../assets/icons/check.svg"));
+    }
+    OsdCard {
+        width: 300px;
+        x: root.width - self.width - 18px;
+        y: root.height - self.height - 18px + (1.0 - self.t) * 14px;
+        shown: root.osd-on;
+        kind: AppState.osd-kind;
+        title: AppState.osd-title;
+        body: AppState.osd-body;
+    }
+}

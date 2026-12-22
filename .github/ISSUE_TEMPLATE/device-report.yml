@@ -1,0 +1,45 @@
+name: Device report
+description: Tell us how an ATK / VXE mouse or receiver works with atk-hub-linux
+title: "[Device] "
+labels: ["device-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Experimental and unverified devices stay read-only until their protocol is verified on real hardware.**
+        Please do not force writes on a device that is not listed as supported. A report like this one is what lets us verify it.
+  - type: input
+    id: model
+    attributes:
+      label: Device model and connection mode
+      description: Mouse model, and how it is connected (1K dongle, 8K dongle or USB cable).
+      placeholder: VXE R1 Pro, 1K dongle
+    validations:
+      required: true
+  - type: input
+    id: vidpid
+    attributes:
+      label: VID:PID
+      description: Shown in the app under "+ Add Device", or by `lsusb`.
+      placeholder: "373B:1085"
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: What worked and what failed
+      description: Say which parts could be read (battery, DPI, buttons and so on), which gave errors, and the exact error text.
+      placeholder: |
+        Worked (read-only): battery, DPI stages
+        Failed: polling rate shows "—"
+        Errors: none
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report copied from the app
+      description: In the app, open "+ Add Device", press "Copy Report" and paste here. It contains no user name or home folder path.
+      placeholder: Paste the Markdown report here
+    validations:
+      required: true

@@ -1,0 +1,11 @@
+[package]
+name = "atk-hub-daemon"
+description = "Auto-switches the VXE R1 SE+ onboard profile while bound Linux processes run"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atk-hub-core = { path = "../core" }
+atk-hub-config = { path = "../config" }
+atk-hub-osd = { path = "../osd" }

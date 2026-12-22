@@ -1,0 +1,373 @@
+// Data model shared between Rust and every page.
+
+export struct StageVM {
+    index: int,      // 0-based hardware stage
+    x: int,
+    y: int,
+    color: color,
+    known: bool,     // false = slot unreadable / sensor unknown
+    // LED colour (PROTOCOL.md §5.3)
+    cr: int,
+    cg: int,
+    cb: int,
+    hex: string,     // "#RRGGBB"
+    has-color: bool, // false = colour slot unreadable / bad check byte
+}
+
+export struct PresetVM {
+    hex: string,
+    color: color,
+}
+
+export struct ButtonVM {
+    index: int,        // 0-based wire slot
+    name: string,
+    default-hint: string,
+    current: string,   // decoded action, or "… read-only, UNCONFIRMED"
+    choice: int,       // index into AppState.button-actions, -1 = not writable here
+    editable: bool,
+    note: string,      // e.g. the Left Click protection
+    macro-ok: bool,    // a macro may be bound here (slot read, check byte ok, not the sole Left Click)
+}
+
+export struct MacroVM {
+    index: int,
+    title: string,
+    detail: string,
+    filled: bool,
+}
+
+export struct MacroEventVM {
+    text: string,      // e.g. "Bas · A"
+    delay: string,     // e.g. "10 ms"
+    selected: bool,    // loaded into the form for editing
+    warn: bool,        // cannot be written (unknown / power event)
+}
+
+export struct BindingVM {
+    exe: string,
+    profile: int,    // 0-based
+}
+
+export struct WallpaperVM {
+    name: string,
+    path: string,
+    thumb: image,
+}
+
+// Live language switch: Rust owns `is-tr` (config [ui] language + system locale). Every visible
+// literal goes through `I18n.t(turkish, english)`, so flipping `is-tr` re-evaluates all bindings at once.
+// How the mouse is reached: 373B:1085 = wireless, 3554:F58F = wired. `unknown` hides the badge.
+export enum LinkKind { unknown, wireless, wired }
+
+export struct ScanVM {
+    name: string,       // spec name, or the kernel product string
+    vidpid: string,     // "373B:1085"
+    link: LinkKind,
+    detail: string,     // e.g. "2 hidraw"
+    supported: bool,
+    spec-index: int,    // index into the Rust registry (supported only)
+    pinned: bool,
+}
+
+// One row of the Testing page (evdev, read-only). Slots 0..4 follow the wire order used by MouseStage.
+export struct TestButtonVM {
+    count: int,
+    pressed: bool,
+    hold: string,     // "123 ms": current hold while pressed, otherwise the last one
+    gap: string,      // last press-to-press interval
+    doubles: int,     // presses flagged as unintended double clicks
+}
+
+export global I18n {
+    in property <bool> is-tr: true;
+    pure public function t(tr: string, en: string) -> string {
+        return is-tr ? tr : en;
+    }
+}
+
+export global AppState {
+    // ---- connection ----
+    // 0 = searching, 1 = no dongle, 2 = permission denied, 3 = mouse offline, 4 = online, 5 = I/O error, 6 = unplugged (hotplug)
+    in property <int> conn-state: 0;
+    in property <string> conn-detail;
+    in property <bool> busy;
+    in-out property <bool> log-open: false;   // developer log drawer
+    in property <LinkKind> link-kind: LinkKind.unknown;
+    in property <bool> writes-enabled; // --enable-writes
+    in property <string> device-path;
+
+    // ---- device info ----
+    in property <string> model-name: "—";
+    in property <string> sensor-name: "—";
+    in property <string> mouse-fw: "—";
+    in property <string> dongle-fw: "—";
+    in property <string> cid-mid: "—";
+    in property <int> battery-pct: -1;
+    in property <int> battery-mv: -1;
+    in property <bool> charging;
+    in property <int> active-profile: -1;
+    in property <int> profile-count: 4;
+    in property <[string]> profile-names: ["Profil 1", "Profil 2", "Profil 3", "Profil 4"];   // display names (custom or default)
+    in property <[string]> profile-custom: ["", "", "", ""];                                          // custom names only, for the rename fields
+    in property <int> rate-hz: -1;
+
+    // ---- DPI ----
+    in property <int> stage-count: 0;
+    in property <int> active-stage: -1;      // 0-based
+    in property <[StageVM]> stages-top;      // stages 0..3 (within stage-count)
+    in property <[StageVM]> stages-bottom;   // stages 4..7 (within stage-count)
+    in property <int> dpi-min: 50;
+    in property <int> dpi-max: 18000;
+    in property <int> active-dpi: -1;
+    in-out property <int> selected-stage: -1;
+    in-out property <int> edit-x: 800;
+    in-out property <int> edit-y: 800;
+    in-out property <bool> link-xy: true;
+    in-out property <int> edit-stage-count: 4;
+
+    // ---- DPI LED colour editor ----
+    in-out property <bool> color-editor-open: false;
+    in-out property <int> edit-r: 0;
+    in-out property <int> edit-g: 0;
+    in-out property <int> edit-b: 0;
+    in-out property <string> edit-hex: "#000000";
+    in-out property <bool> edit-color-known: false;
+    in property <[PresetVM]> color-presets;
+
+    // ---- buttons ----
+    in property <[ButtonVM]> buttons;
+    in property <[string]> button-actions;
+
+    // ---- raw read-only fields (Performance page) ----
+    in property <string> perf-sleep-enabled: "—";
+    in property <string> perf-sleep-time: "—";
+    in property <string> perf-sensor-model: "—";
+    in property <string> perf-bhop: "—";
+
+    // ---- performance (in-out: edited by the UI, overwritten on refresh) ----
+    in-out property <int> rate-index: -1;    // 0..3 = 125/250/500/1000 Hz
+    in-out property <int> lod-index: -1;     // 0..2 = 0.7/1/2 mm
+    in-out property <int> debounce: 0;       // ms
+    in-out property <int> sleep-ui: 0;       // raw*10, unit unconfirmed
+    in-out property <bool> motion-sync;
+    in-out property <bool> angle-snap;
+    in-out property <bool> ripple;
+    in property <bool> perf-known;
+    // DPI Işık Efekti (0x004C): 0 Kapat / 1 Sürekli Açık / 2 Nefes Alma, -1 = okunmadı veya tanınmayan değer
+    in-out property <int> dpi-light-index: -1;
+    in property <bool> dpi-light-writable;   // okunan blok doğrulanmış bir taban çizgisi mi
+    in property <string> dpi-light-note: "okunmadı";
+
+    // ---- profile files / copy (Profiles page) ----
+    in-out property <string> profile-file-path;
+    in-out property <bool> profile-overwrite: false;
+    in property <string> profile-preview-title;
+    in property <[string]> profile-preview;
+    in property <bool> profile-import-ready;
+    in property <[string]> profile-report;       // per-block results of the last apply / copy
+    in-out property <int> copy-target: 0;
+    in-out property <int> copy-pending: -1;      // target awaiting confirmation, -1 = none
+
+    // ---- appearance (config.toml [ui]) ----
+    in property <image> bg-sharp;              // wallpaper, shown unblurred on the canvas
+    in property <image> bg-frosted;            // pre-blurred copy drawn inside glass surfaces
+    in property <bool> bg-bright-top: false;   // wallpaper is bright behind the page header
+    in property <bool> bg-visible: false;
+    in-out property <int> bg-mode: 0;          // 0 = builtin, 1 = custom image
+    in-out property <string> bg-path;
+    in property <string> bg-note;
+    in property <[WallpaperVM]> wallpapers;     // gallery tiles (scanned on demand)
+    in property <string> wallpaper-folders;    // folders that were scanned, for the empty state
+    in property <bool> wallpapers-busy: false;
+    in-out property <int> selected-button: 0;  // slot highlighted on the Tuş Atama diagram
+    in-out property <bool> mouse-white: false; // Renk: Siyah / Beyaz
+    in property <image> mouse-user;            // optional user picture from the config folder
+    in property <image> mouse-user-thumb;      // same picture, pre-downscaled (Lanczos3) for small cards
+    in property <bool> mouse-user-ok: false;
+    in property <string> mouse-folder;         // where mouse-black.png / mouse-white.png can be dropped
+    in-out property <int> debounce-index: -1;  // index into 0,1,2,4,8,15,20 ms
+    in-out property <int> sensor-model-index: -1; // 0 Temel Mod / 1 Rekabetçi Firmware, -1 = unknown or unsupported
+    in property <string> sensor-model-note;        // raw value for the footnote
+    in-out property <int> sleep-index: -1;     // index into 30,60,120,180,300,1200,1500,1800 s
+
+    // ---- macros (PROTOCOL.md §6.4): 12 slots, full read / edit / write on demand ----
+    in property <[MacroVM]> macro-slots;
+    in property <bool> macro-read;             // a count survey has been done
+    in property <bool> macro-has-any;          // at least one slot holds events
+    in property <string> macro-note;           // header check / errors
+    in property <int> macro-selected: -1;      // slot open in the editor, -1 = none
+    in property <string> macro-slot-note;      // state of the open slot (valid / empty / bad checksum)
+    in property <[MacroEventVM]> macro-events; // the draft being edited
+    in property <int> macro-selected-event: -1;
+    in property <bool> macro-dirty;            // draft differs from what was read / written
+    in property <[string]> macro-report;       // dry-run preview / per-chunk write results
+    in-out property <bool> macro-clear-pending: false;
+    in-out property <int> macro-kind-pick: 0;  // 0 key, 1 modifier, 2 mouse, 3 media, 4 wheel
+    in-out property <int> macro-edge-pick: 2;  // 0 press, 1 release, 2 press + release
+    in-out property <string> macro-value;
+    in-out property <string> macro-delay: "10";
+    in-out property <int> bind-macro-pick: 0;  // Tuş Atama: which macro slot
+    in-out property <int> bind-mode-pick: 0;   // Tuş Atama: trigger mode
+
+    // ---- device registry / Add Device (one manual scan on the atk-io worker, never a timer) ----
+    in property <string> device-name: "VXE R1SE+";
+    in property <int> scan-state: 0;               // 0 idle, 1 scanning, 2 done, 3 failed
+    in property <[ScanVM]> scan-results;
+    in property <string> scan-error;
+    callback scan-devices();
+    callback add-device(int);                      // ScanVM.spec-index
+
+    callback device-report() -> string;            // Markdown, sysfs metadata only
+
+    // ---- Testing page (evdev only while the page is open; no HID traffic at all) ----
+    // 0 = off / starting, 1 = reading, 2 = no permission, 3 = no mouse, 4 = error
+    in property <int> test-state: 0;
+    in property <string> test-detail;              // device name(s), or the error text
+    in property <[TestButtonVM]> test-buttons;     // always 5 rows
+    in property <int> test-wheel-up;
+    in property <int> test-wheel-down;
+    in property <int> test-wheel-dir;              // -1 down, 0 none yet, 1 up
+    in-out property <float> test-threshold: 80;    // ms
+    in property <int> test-hz;                     // live, 0 = not moving
+    in property <int> test-avg;                    // avg / min / max: 0 = no sample yet
+    in property <int> test-min;
+    in property <int> test-max;
+    in property <int> test-scale: 1000;            // full height of the graph, Hz
+    in property <[int]> test-history;              // fixed length, oldest first
+    in property <int> test-run;                    // 0 live, 1 waiting for movement, 2 measuring, 3 finished
+    in property <float> test-progress;             // 0..1 while measuring
+    in-out property <int> test-duration-index: 1;  // 5 / 10 / 30 s
+    callback test-reset-buttons();
+    callback test-reset-rate();
+    callback test-start-rate(int);                 // seconds
+    callback test-threshold-changed(int);          // ms
+    // clicks per second
+    in property <int> test-cps-live;               // clicks in the last second
+    in property <int> test-cps-peak;
+    in property <int> test-cps-clicks;
+    in property <string> test-cps-avg: "—";        // "7.2" once a timed run is over
+    in property <int> test-cps-run;                // 0 free, 1 waiting for the first click, 2 counting, 3 finished
+    in property <string> test-cps-left;            // seconds left, "3.2"
+    in property <float> test-cps-progress;         // 0..1 of a timed run
+    in-out property <int> test-cps-target-index: 0;    // 0 left, 1 right
+    in-out property <int> test-cps-duration-index: 3;  // 1 / 5 / 10 s, free
+    callback test-cps-target(int);                 // button slot
+    callback test-cps-duration(int);               // seconds, 0 = free
+    callback test-cps-reset();
+    callback test-ensure();                        // start reading if the page is open and nothing reads yet
+    callback test-restart();                       // re-enumerate (USB hotplug, "Retry")
+
+    // ---- language (config.toml [ui] language) ----
+    in-out property <int> language-index: 0;   // 0 system, 1 Türkçe, 2 English
+    callback language-changed(int);
+
+    // ---- tray ----
+    in property <bool> tray-available;
+    in-out property <bool> close-to-tray: false;
+
+    // ---- OSD notifications (config.toml [ui] osd; shared with the daemon) ----
+    in-out property <bool> osd-enabled: true;
+    callback osd-changed(bool);
+    callback osd-preview();                    // sample card, no device access
+    // in-window fallback, used only without layer-shell and without a notification service
+    in property <int> osd-kind;                // 0 battery, 1 DPI, 2 profile, 3 automatic profile
+    in property <string> osd-title;
+    in property <string> osd-body;
+    in property <int> osd-serial;              // bumped once per card
+
+    // ---- autostart + updater (no device traffic; network only on request) ----
+    in-out property <bool> autostart: false;           // mirrors the existence of the autostart .desktop file
+    in-out property <bool> update-check-on-start: false;
+    in property <string> app-version;
+    in property <string> update-latest: "—";
+    in property <string> update-kind: "—";
+    in property <string> update-status: "Henüz denetlenmedi";
+    in property <string> update-notes;
+    in property <string> update-hint;                  // manual command when the updater cannot install itself
+    in property <bool> update-busy;
+    in property <bool> update-can-install;
+    in property <bool> update-restart-ready;
+    in property <float> update-progress: -1;           // <0 hidden
+
+    // ---- profiles & auto-switch ----
+    in property <[BindingVM]> bindings;
+    in property <string> config-path;
+    in-out property <string> new-exe;
+    in-out property <int> new-profile: 0;
+    in-out property <int> default-profile: 0;   // daemon.default_profile
+
+    // ---- feedback ----
+    in property <string> status-line: "Starting…";
+    // "HH:MM:SS · full read" / "· read-back after write": when the shown values were read from the mouse
+    in property <string> last-read: "not read yet";
+    in property <[string]> activity;
+
+    // ---- callbacks (Rust) ----
+    callback refresh();
+    in-out property <bool> win-maximized: false;
+    callback win-drag();                  // frameless window: start a compositor move
+    callback win-resize(int);             // start a compositor resize; 0 N, 1 S, 2 W, 3 E, 4 NW, 5 NE, 6 SW, 7 SE
+    callback win-minimize();
+    callback win-toggle-maximize();
+    callback win-close();                 // same path as a close request (honours "Tepsiye küçült")
+    in property <bool> can-go-back: false;      // page history (Rust owns the stacks)
+    in property <bool> can-go-forward: false;
+    callback page-changed(int);           // AppWindow.page changed (any source): Rust records history
+    callback nav-back();
+    callback nav-forward();
+    callback window-geometry-changed();   // window resized / maximized: Rust debounces and saves it to config.toml
+    pure callback classify-status(string) -> int;   // 0 info (no toast), 1 success, 2 error, 3 dry-run
+    callback set-rate(int);          // Hz
+    callback set-lod(int);           // raw code 1/2/3
+    callback set-dpi-light(int);     // 0 off / 1 steady / 2 breathing (PROTOCOL.md §5.9)
+    callback set-debounce(int);
+    callback set-sleep(int);
+    callback set-sensor-model(int);  // raw model 0 / 1 (PROTOCOL.md §5.5)
+    callback scan-wallpapers();      // list ui/assets/wallpapers + ~/.config/atk-hub-linux/wallpapers
+    callback set-motion-sync(bool);
+    callback set-angle-snap(bool);
+    callback set-ripple(bool);
+    callback set-stage-dpi(int, int, int);   // index, x, y
+    callback set-active-stage(int);
+    callback set-stage-count(int);
+    callback set-stage-color(int, int, int, int);   // index, r, g, b
+    callback color-hex-typed(string);                // parse "#RRGGBB" into edit-r/g/b (no device I/O)
+    callback color-preset(string);                   // set edit-r/g/b and edit-hex from a preset
+    callback color-rgb-edited();                     // rebuild edit-hex from edit-r/g/b
+    callback set-button(int, int);                   // slot, index into button-actions
+    callback switch-profile(int);
+    callback rename-profile(int, string, bool);  // index, name, commit (true = Enter pressed)
+    callback export-profile();
+    callback load-profile-file();
+    callback apply-loaded-profile();
+    callback clear-profile-preview();
+    callback copy-profile(int);                  // target profile index
+    callback close-to-tray-changed(bool);
+    callback sync-autostart();                   // re-read the .desktop file state
+    callback autostart-changed(bool);
+    callback update-check-on-start-changed(bool);
+    callback update-check();                     // GitHub Releases, on click only
+    callback update-install();
+    callback update-restart();
+    callback add-binding(string, int);
+    callback remove-binding(int);
+    callback default-profile-changed(int);
+    callback theme-changed(bool);    // true = dark
+    callback set-bg-mode(int);       // 0 builtin / 1 custom
+    callback apply-bg-path(string);  // local image path, blurred in Rust
+    callback pick-bg-file();         // native file dialog (kdialog / zenity)
+    callback set-mouse-color(int);   // 0 siyah / 1 beyaz
+    callback read-macros();          // read-only survey of the 12 macro slots (13 queries)
+    callback macro-open(int);        // read ONE slot in full and load it into the editor
+    callback macro-close();
+    callback macro-add-event();      // append the form's event(s)
+    callback macro-update-event();   // replace the selected event with the form's event
+    callback macro-select-event(int);
+    callback macro-move-event(int, int);   // index, delta (-1 up / +1 down)
+    callback macro-remove-event(int);
+    callback macro-clear-events();   // empty the draft only (nothing is sent)
+    callback macro-save();           // write the draft (dry-run preview without --enable-writes)
+    callback macro-clear-slot();     // empty the slot on the mouse (after confirmation)
+    callback bind-macro(int, int, int);    // button, macro slot, mode index
+}

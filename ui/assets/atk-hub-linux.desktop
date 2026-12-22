@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ATK Hub Linux
+GenericName=Fare ayarları
+Comment=VXE Dragonfly R1 SE+ için Linux kontrol paneli
+Exec=sh -c 'exec "$HOME/.local/bin/atk-hub-linux"'
+Icon=atk-hub-linux
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=atk-hub-linux

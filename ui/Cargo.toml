@@ -1,0 +1,24 @@
+[package]
+name = "atk-hub-linux"
+description = "Linux control panel for the VXE R1 SE+ (373B:1085 dongle), Slint UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atk-hub-core = { path = "../core" }
+atk-hub-config = { path = "../config" }
+atk-hub-osd = { path = "../osd" }
+slint = { version = "1.19", features = ["unstable-winit-030"] }
+# Slint decodes png/jpeg out of the box; enable the image crate's webp decoder so .webp wallpapers load
+image = { version = "0.25", default-features = false, features = ["webp"] }
+# StatusNotifierItem tray over D-Bus (pure Rust, no GTK / AppIndicator C libraries)
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# GitHub Releases JSON (the updater itself shells out to curl / tar / sha256sum, no TLS stack linked in)
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# raw NETLINK_KOBJECT_UEVENT socket for USB hotplug (already in Cargo.lock via other crates)
+libc = "0.2"
+
+[build-dependencies]
+slint-build = "1.19"

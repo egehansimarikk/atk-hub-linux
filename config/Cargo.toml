@@ -1,0 +1,10 @@
+[package]
+name = "atk-hub-config"
+description = "Shared settings file (~/.config/atk-hub-linux/config.toml) for atk-hub-linux and atk-hub-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"

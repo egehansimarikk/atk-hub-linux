@@ -1,0 +1,159 @@
+import { AppState, I18n } from "state.slint";
+import { Tone, Segmented } from "widgets.slint";
+
+// One floating callout chip (translucent, compact) tied to a button slot.
+component Callout inherits Rectangle {
+    in property <string> label;
+    in property <string> sub;
+    in property <bool> selected;
+    in property <bool> alert: false;     // slot is read-only or protected
+    callback clicked();
+    width: 112px;
+    height: 38px;
+    border-radius: 10px;
+    background: root.selected ? Tone.primary.transparentize(0.78) : (ta.has-hover ? #12141ACC : #12141AAA);
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Tone.primary : Tone.border;
+    animate background { duration: 100ms; }
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 700;
+            color: root.selected ? Tone.primary : #F4F6FA;
+            overflow: elide;
+        }
+        Text {
+            text: root.sub;
+            font-size: 11px;
+            font-weight: 600;
+            color: #BAC1CF;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Straight leader line from a callout to the picture.
+component Leader inherits Path {
+    in property <length> x1;
+    in property <length> y1;
+    in property <length> x2;
+    in property <length> y2;
+    in property <length> sw;
+    in property <length> sh;
+    in property <bool> active;
+    width: root.sw;
+    height: root.sh;
+    viewbox-width: root.sw / 1px;
+    viewbox-height: root.sh / 1px;
+    commands: "M " + root.x1 / 1px + " " + root.y1 / 1px + " L " + root.x2 / 1px + " " + root.y2 / 1px;
+    stroke: root.active ? Tone.primary : #FFFFFF55;
+    stroke-width: root.active ? 1.5px : 1px;
+}
+
+// R1 SE+ picture (Siyah / Beyaz). With `callouts` the six button chips float around it.
+// Picture source order: user file in the config folder > bundled placeholder (ui/assets).
+// Slots (wire order, PROTOCOL.md §6.1): 0 Sol · 1 Sağ · 2 Orta · 3 Yan 1 (Geri) · 4 Yan 2 (İleri) · 5 DPI.
+export component MouseStage inherits Rectangle {
+    in property <bool> callouts: false;
+    // Testing page: chips light up while the button is held (AppState.test-buttons) and show its click count.
+    // The DPI button sends no evdev event, so it is not drawn.
+    in property <bool> testing: false;
+    in-out property <int> selected: 0;
+    callback picked(int);
+
+    pure function lit(slot: int) -> bool {
+        return root.testing ? slot < AppState.test-buttons.length && AppState.test-buttons[slot].pressed : root.selected == slot;
+    }
+    pure function sub(slot: int) -> string {
+        if root.testing {
+            return slot < AppState.test-buttons.length ? AppState.test-buttons[slot].count + I18n.t(" tıklama", " clicks") : "";
+        }
+        return AppState.buttons.length > slot ? AppState.buttons[slot].current : "";
+    }
+
+    // picture box inside the 460 x 420 stage
+    property <length> ix: root.callouts ? 112px : 0px;
+    property <length> iy: 12px;
+    property <length> iw: 236px;
+    property <length> ih: 368px;
+    property <length> stage-w: root.callouts ? 460px : 236px;
+    width: root.stage-w;
+    height: 420px;
+
+    Image {
+        x: root.ix;
+        y: root.iy;
+        width: root.iw;
+        height: root.ih;
+        image-fit: contain;
+        source: AppState.mouse-user-ok ? AppState.mouse-user : (AppState.mouse-white ? @image-url("../assets/mouse-white.png") : @image-url("../assets/mouse-black.png"));
+    }
+
+    if root.callouts: Rectangle {
+        // anchors on the picture (fractions of the picture box)
+        // Sol (.32,.20) Sağ (.68,.20) Orta (.50,.14) DPI (.50,.248) Geri (.13,.43) İleri (.13,.56)
+        Leader { x1: 108px; y1: 62px;  x2: root.ix + root.iw * 0.32; y2: root.iy + root.ih * 0.20; sw: 460px; sh: 420px; active: root.lit(0); }
+        Leader { x1: 352px; y1: 110px; x2: root.ix + root.iw * 0.68; y2: root.iy + root.ih * 0.20; sw: 460px; sh: 420px; active: root.lit(1); }
+        Leader { x1: 352px; y1: 62px;  x2: root.ix + root.iw * 0.50; y2: root.iy + root.ih * 0.14; sw: 460px; sh: 420px; active: root.lit(2); }
+        if !root.testing: Leader { x1: 352px; y1: 158px; x2: root.ix + root.iw * 0.50; y2: root.iy + root.ih * 0.248; sw: 460px; sh: 420px; active: root.lit(5); }
+        Leader { x1: 108px; y1: 184px; x2: root.ix + root.iw * 0.13; y2: root.iy + root.ih * 0.43; sw: 460px; sh: 420px; active: root.lit(3); }
+        Leader { x1: 108px; y1: 232px; x2: root.ix + root.iw * 0.13; y2: root.iy + root.ih * 0.56; sw: 460px; sh: 420px; active: root.lit(4); }
+
+        // anchor dots (clickable too)
+        for p[i] in [0, 1, 2, 5, 3, 4]: Rectangle {
+            visible: !(root.testing && p == 5);
+            property <[float]> fx: [0.32, 0.68, 0.50, 0.13, 0.13, 0.50];
+            property <[float]> fy: [0.20, 0.20, 0.14, 0.43, 0.56, 0.248];
+            x: root.ix + root.iw * fx[p] - 7px;
+            y: root.iy + root.ih * fy[p] - 7px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.lit(p) ? Tone.primary : #FFFFFF40;
+            border-width: 1.5px;
+            border-color: root.lit(p) ? Tone.primary : #FFFFFF99;
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.picked(p); }
+            }
+        }
+
+        Callout { x: 0px;   y: 43px;  label: I18n.t("Sol tuş", "Left button");      sub: root.sub(0); selected: root.lit(0); clicked => { root.picked(0); } }
+        Callout { x: 348px; y: 91px;  label: I18n.t("Sağ tık", "Right click");      sub: root.sub(1); selected: root.lit(1); clicked => { root.picked(1); } }
+        Callout { x: 348px; y: 43px;  label: I18n.t("Orta Tuş", "Middle button");     sub: root.sub(2); selected: root.lit(2); clicked => { root.picked(2); } }
+        if !root.testing: Callout { x: 348px; y: 139px; label: I18n.t("DPI döngüsü", "DPI cycle");  sub: root.sub(5); selected: root.lit(5); clicked => { root.picked(5); } }
+        Callout { x: 0px;   y: 165px; label: I18n.t("Geri", "Back");         sub: root.sub(3); selected: root.lit(3); clicked => { root.picked(3); } }
+        Callout { x: 0px;   y: 213px; label: I18n.t("İleri", "Forward");        sub: root.sub(4); selected: root.lit(4); clicked => { root.picked(4); } }
+    }
+
+    // Renk: Siyah / Beyaz
+    if !root.testing: HorizontalLayout {
+        y: 388px;
+        x: root.callouts ? 112px : 0px;
+        width: root.iw;
+        height: 30px;
+        spacing: 8px;
+        Text {
+            text: I18n.t("Renk:", "Colour:");
+            font-size: 12px;
+            color: Tone.muted;
+            vertical-alignment: center;
+        }
+        Segmented {
+            horizontal-stretch: 1;
+            height: 30px;
+            model: [I18n.t("Siyah", "Black"), I18n.t("Beyaz", "White")];
+            current-index: AppState.mouse-white ? 1 : 0;
+            selected(i) => { AppState.set-mouse-color(i); }
+        }
+    }
+}

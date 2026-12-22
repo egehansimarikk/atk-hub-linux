@@ -1,0 +1,12 @@
+[package]
+name = "atk-hub-core"
+description = "Read-only hidraw backend for the VXE R1 SE+ 1K dongle (373B:1085), COMPX protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# hardware access is std only (/dev/hidraw + sysfs); serde + toml are used solely
+# for the versioned profile export/import file
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"

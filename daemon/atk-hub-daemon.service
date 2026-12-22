@@ -1,0 +1,24 @@
+# systemd --user unit for the VXE R1 SE+ auto profile switcher.
+# Install: see README.md ("Auto profile switcher").
+#
+# Writes are controlled by `enable_writes` in the [daemon] section of
+# ~/.config/atk-hub-linux/config.toml (default false = dry run, log only).
+# To force a mode regardless of the config, append --enable-writes or
+# --dry-run to ExecStart (e.g. via `systemctl --user edit atk-hub-daemon`).
+
+[Unit]
+Description=VXE R1 SE+ auto profile switcher (atk-hub-daemon)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/atk-hub-daemon
+Restart=on-failure
+RestartSec=5
+# Idle most of the time: low priority, small footprint
+Nice=10
+CPUSchedulingPolicy=batch
+MemoryMax=32M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

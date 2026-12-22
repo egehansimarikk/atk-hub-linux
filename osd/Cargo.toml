@@ -1,0 +1,19 @@
+[package]
+name = "atk-hub-osd"
+description = "Glass OSD overlay (wlr-layer-shell, with org.freedesktop.Notifications as the fallback) shared by atk-hub-linux and atk-hub-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atk-hub-config = { path = "../config" }
+# D-Bus client; already in Cargo.lock via the tray (ksni), same async-io backend
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Glass overlay. Every crate below is already in Cargo.lock via Slint / winit.
+# card -> pixels: SVG with shaped text, rasterised by tiny-skia
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# memfd for wl_shm, poll on the Wayland socket
+rustix = { version = "1", features = ["event", "fs"] }

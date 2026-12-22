@@ -1,0 +1,2179 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppState, I18n, StageVM, BindingVM, ButtonVM, PresetVM, WallpaperVM, LinkKind, TestButtonVM } from "state.slint";
+import { MouseStage } from "mouse.slint";
+import { Tone, GlassText, GlassFill, NumBox, Segmented, Card, Chip, LinkBadge, Dot, Stat, KeyValue, EmptyState, AtkButton, AtkSwitch, AtkSlider, AtkProgress, AtkInput, AtkCombo } from "widgets.slint";
+
+// Shown instead of device controls when the mouse cannot be read.
+component Gate inherits VerticalLayout {
+    property <int> s: AppState.conn-state;
+    if s == 0: EmptyState {
+        headline: I18n.t("Fare aranıyor…", "Searching for mouse…");
+        body: I18n.t("Alıcı (373B:1085) veya kablolu fare (3554:F58F) aranıyor.", "Looking for the receiver (373B:1085) or the wired mouse (3554:F58F).");
+        action: I18n.t("Yenile", "Refresh");
+        act => { AppState.refresh(); }
+    }
+    if s == 1: EmptyState {
+        headline: I18n.t("Cihaz bulunamadı", "Device not found");
+        body: I18n.t("VXE R1 SE+ 1K alıcısını (USB 373B:1085) takın ya da fareyi USB kablosuyla (3554:F58F) bağlayın, sonra Yeniden dene'ye basın.\n", "Plug in the VXE R1 SE+ 1K receiver (USB 373B:1085) or connect the mouse by USB cable (3554:F58F), then press Retry.\n") + AppState.conn-detail;
+        act => { AppState.refresh(); }
+    }
+    if s == 2: EmptyState {
+        headline: I18n.t("İzin gerekli", "Permission required");
+        body: I18n.t("Cihaz bulundu ancak okuma/yazma için açılamıyor.\n", "Device found but it cannot be opened for read/write.\n") + AppState.conn-detail + I18n.t("\nudev kuralı için README.md dosyasına bakın, ardından cihazı yeniden takın.", "\nSee README.md for the udev rule, then re-plug the device.");
+        act => { AppState.refresh(); }
+    }
+    if s == 3: EmptyState {
+        headline: I18n.t("Fare uykuda ya da kapalı", "Mouse asleep or off");
+        body: AppState.link-kind == LinkKind.wired ? I18n.t("Kablolu fare yanıt vermiyor. Kabloyu çıkarıp takın, sonra yeniden deneyin.", "The wired mouse does not answer. Re-plug the cable, then retry.") : I18n.t("Alıcı yanıt veriyor ama fare vermiyor. Uyandırmak için fareyi tıklayın veya oynatın, sonra yeniden deneyin.", "The receiver answers but the mouse does not. Click or move the mouse to wake it, then retry.");
+        act => { AppState.refresh(); }
+    }
+    if s == 6: EmptyState {
+        headline: I18n.t("Cihaz çıkarıldı", "Device unplugged");
+        body: I18n.t("USB alıcı ya da kablo çıkarıldı. Yeniden taktığınızda fare otomatik okunur.", "The USB receiver or cable was unplugged. The mouse is read again automatically when you plug it back in.");
+        act => { AppState.refresh(); }
+    }
+    if s == 5: EmptyState {
+        headline: I18n.t("Cihazla konuşulamadı", "Could not talk to the device");
+        body: AppState.conn-detail;
+        act => { AppState.refresh(); }
+    }
+}
+
+component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 12px;
+    Rectangle {
+        horizontal-stretch: 1;
+        // Hugs the text and bleeds into the page padding, so the text stays aligned with the cards below.
+        Rectangle {
+            x: -10px;
+            y: -6px;
+            // at most 4px past the right edge, to stay clear of a header button
+            width: min(parent.width + 14px, max(title-text.preferred-width, subtitle-text.preferred-width) + 20px);
+            height: parent.height + 12px;
+            border-radius: 12px;
+            background: Tone.text-backing;
+        }
+        VerticalLayout {
+            spacing: 2px;
+            title-text := GlassText {
+                text: root.title;
+                font-size: 24px;
+                font-weight: 800;
+                color: Tone.on-surface;
+            }
+            subtitle-text := GlassText {
+                text: root.subtitle;
+                font-size: 13px;
+                font-weight: 500;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+    @children
+}
+
+component DryRunNote inherits GlassText {
+    text: AppState.writes-enabled
+        ? I18n.t("CANLI YAZMA AÇIK: değişiklikler farenin EEPROM'una yazılır ve geri okuma ile doğrulanır. Denetimler doğrulanmış cihaz durumunu gösterir.", "LIVE WRITES ON: changes are written to the mouse EEPROM and verified by read-back. Controls show the verified device state.")
+        : I18n.t("Deneme modu: değişiklikler yalnızca günlüğe yazılır, fareye gönderilmez. Yazmak için --enable-writes ile başlatın.", "Dry-run mode: changes are only logged, nothing is sent to the mouse. Start with --enable-writes to write.");
+    font-size: 11px;
+    color: AppState.writes-enabled ? Tone.bad : Tone.warn;
+    wrap: word-wrap;
+}
+
+// ------------------------------------------------------------------ Ana Sayfa (ATK HUB 3.0 tarzı)
+component HomeShortcut inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 34px;
+    min-width: 96px;
+    border-radius: 17px;
+    background: ta.pressed ? Tone.border : (ta.has-hover ? Tone.track : Tone.container-high);
+    border-width: 1px;
+    border-color: ta.has-hover ? Tone.primary.transparentize(0.45) : Tone.border;
+    transform-scale: ta.pressed ? 0.96 : 1.0;
+    animate background { duration: 160ms; easing: ease-out; }
+    animate border-color { duration: 160ms; easing: ease-out; }
+    animate transform-scale { duration: 120ms; easing: ease-out; }
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: Tone.on-surface;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    // 0 Genel Bakış, 1 DPI, 2 Parametreler, 4 Tuş Atama, 6 Makro
+    callback goto(int);
+    // same dialog + single manual scan as the "Cihaz Seç" flyout's "+ Cihaz Ekle"
+    callback add-device-requested();
+    min-height: 460px;
+    property <float> enter: 0.0;   // page entrance: fade + rise
+    animate enter { duration: 220ms; easing: ease-out; }
+    init => { root.enter = 1.0; }
+    // the device card and the "+ Cihaz Ekle" pill below it are centered as one stack
+    property <length> add-h: 36px;
+    property <length> add-gap: 14px;
+    property <length> card-h: min(root.height - root.add-gap - root.add-h, 396px);
+    property <length> stack-y: max(0px, (root.height - root.card-h - root.add-gap - root.add-h) / 2);
+    Rectangle {
+        width: min(parent.width - 16px, 400px);
+        height: root.card-h;
+        y: root.stack-y + (1.0 - root.enter) * 12px + (card-ta.has-hover && !card-ta.pressed ? -2px : 0px);
+        x: (parent.width - self.width) / 2;
+        border-radius: 18px;
+        opacity: root.enter;
+        transform-scale: card-ta.pressed ? 0.988 : 1.0;
+        animate y { duration: 180ms; easing: ease-out; }
+        animate transform-scale { duration: 120ms; easing: ease-out; }
+        GlassFill {
+            radius: 18px;
+            tint: Tone.container;
+        }
+        // hover tint + brighter border
+        Rectangle {
+            border-radius: 18px;
+            background: card-ta.has-hover ? Tone.primary.transparentize(0.94) : transparent;
+            border-width: 1px;
+            border-color: card-ta.has-hover ? Tone.primary.transparentize(0.5) : transparent;
+            animate background { duration: 180ms; easing: ease-out; }
+            animate border-color { duration: 180ms; easing: ease-out; }
+        }
+        card-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.goto(0); }
+        }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: AppState.device-name;
+                    font-size: 18px;
+                    font-weight: 800;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                LinkBadge { }
+                Chip {
+                    text: AppState.conn-state == 4 ? I18n.t("Çevrimiçi", "Online") : (AppState.conn-state == 3 ? I18n.t("Uykuda", "Asleep") : (AppState.conn-state == 0 ? I18n.t("Aranıyor…", "Searching…") : (AppState.conn-state == 6 ? I18n.t("Çevrimdışı", "Offline") : I18n.t("Bağlı değil", "Not connected"))));
+                    tint: AppState.conn-state == 4 ? Tone.good : (AppState.conn-state == 3 ? Tone.warn : Tone.bad);
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                vertical-stretch: 1;
+                Image {
+                    max-height: 250px;
+                    image-fit: contain;
+                    source: AppState.mouse-user-ok ? AppState.mouse-user : (AppState.mouse-white ? @image-url("../assets/mouse-white.png") : @image-url("../assets/mouse-black.png"));
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: AppState.battery-pct >= 0 ? (AppState.charging ? I18n.t("⚡ %" + AppState.battery-pct, "⚡ " + AppState.battery-pct + "%") : I18n.t("Pil %" + AppState.battery-pct, "Battery " + AppState.battery-pct + "%")) : I18n.t("Pil —", "Battery —");
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: AppState.battery-pct >= 0 && AppState.battery-pct < 20 ? Tone.bad : Tone.on-surface;
+                    vertical-alignment: center;
+                }
+                AtkProgress {
+                    y: 0px;
+                    horizontal-stretch: 1;
+                    progress: max(0, AppState.battery-pct) / 100;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                HomeShortcut { text: I18n.t("Tuş Atama", "Key Bindings"); clicked => { root.goto(4); } }
+                HomeShortcut { text: I18n.t("DPI Ayarları", "DPI"); clicked => { root.goto(1); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                HomeShortcut { text: I18n.t("Parametreler", "Parameters"); clicked => { root.goto(2); } }
+                HomeShortcut { text: I18n.t("Makro", "Macros"); clicked => { root.goto(6); } }
+            }
+        }
+    }
+    // Separate from the card: adds another device, it does not act on this one
+    Rectangle {
+        width: add-label.preferred-width + 44px;
+        height: root.add-h;
+        x: (parent.width - self.width) / 2;
+        y: root.stack-y + root.card-h + root.add-gap + (1.0 - root.enter) * 12px;
+        opacity: root.enter;
+        border-radius: self.height / 2;
+        transform-scale: add-ta.pressed ? 0.96 : 1.0;
+        animate y { duration: 180ms; easing: ease-out; }
+        animate transform-scale { duration: 120ms; easing: ease-out; }
+        // mostly opaque tint: the label sits directly on the wallpaper, without the card behind it
+        GlassFill {
+            radius: parent.height / 2;
+            tint: Tone.popup.transparentize(0.25);
+        }
+        Rectangle {
+            border-radius: parent.height / 2;
+            background: add-ta.pressed ? Tone.border : (add-ta.has-hover ? Tone.container-high : transparent);
+            border-width: 1px;
+            border-color: add-ta.has-hover ? Tone.primary.transparentize(0.45) : transparent;
+            animate background { duration: 160ms; easing: ease-out; }
+            animate border-color { duration: 160ms; easing: ease-out; }
+        }
+        add-label := Text {
+            text: "+ " + I18n.t("Cihaz Ekle", "Add Device");
+            font-size: 12px;
+            font-weight: 600;
+            color: Tone.on-surface;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        add-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.add-device-requested(); }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Genel Bakış
+export component DashboardPage inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 14px;
+    alignment: start;
+
+    PageHeader {
+        title: I18n.t("Genel Bakış", "Overview");
+        subtitle: AppState.conn-state == 4 ? I18n.t("Son okuma ", "Last read ") + AppState.last-read + " · " + AppState.device-path : I18n.t("Cihaz durumu · son okuma ", "Device state · last read ") + AppState.last-read;
+        AtkButton {
+            text: I18n.t("Yenile", "Refresh");
+            primary: true;
+            enabled: !AppState.busy;
+            clicked => { AppState.refresh(); }
+        }
+    }
+
+    if AppState.conn-state != 4: Gate { }
+
+    if AppState.conn-state == 4: Text {
+        text: I18n.t("Değerler açılışta, Yenile'ye bastığınızda ve her yazmadan sonra okunur. Alıcıyı sessiz tutmak için canlı güncellenmez.", "Values are read at startup, when you press Refresh, and after every write. They are not updated live, to keep the receiver quiet.");
+        font-size: 11px;
+        color: Tone.muted;
+        wrap: word-wrap;
+    }
+
+    if AppState.conn-state == 4: VerticalLayout {
+        spacing: 14px;
+        GridLayout {
+            spacing: 14px;
+            Card {
+                col: 0;
+                row: 0;
+                colspan: root.narrow ? 2 : 1;
+                title: AppState.model-name;
+                subtitle: AppState.link-kind == LinkKind.wired ? I18n.t("VXE Dragonfly R1 SE+ · USB kablo", "VXE Dragonfly R1 SE+ · USB cable") : I18n.t("VXE Dragonfly R1 SE+ · 1K alıcı", "VXE Dragonfly R1 SE+ · 1K receiver");
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Chip {
+                        text: I18n.t("Çevrimiçi", "Online");
+                        tint: Tone.good;
+                    }
+                    LinkBadge { }
+                    Chip { text: AppState.sensor-name; }
+                }
+                KeyValue {
+                    key: I18n.t("Fare yazılımı", "Mouse firmware");
+                    value: AppState.mouse-fw;
+                }
+                KeyValue {
+                    key: I18n.t("Alıcı yazılımı", "Receiver firmware");
+                    value: AppState.dongle-fw;
+                }
+                KeyValue {
+                    key: "CID / MID";
+                    value: AppState.cid-mid;
+                }
+                KeyValue {
+                    key: I18n.t("Arayüz", "Interface");
+                    value: AppState.device-path;
+                }
+            }
+
+            Card {
+                col: root.narrow ? 0 : 1;
+                row: root.narrow ? 1 : 0;
+                colspan: root.narrow ? 2 : 1;
+                title: I18n.t("Pil", "Battery");
+                subtitle: AppState.last-read + I18n.t(" itibarıyla", " as of");
+                Stat {
+                    label: AppState.charging ? I18n.t("Şarj oluyor", "Charging") : I18n.t("Seviye", "Level");
+                    value: AppState.battery-pct >= 0 ? AppState.battery-pct : "—";
+                    unit: "%";
+                }
+                AtkProgress {
+                    progress: max(0, AppState.battery-pct) / 100;
+                }
+                KeyValue {
+                    key: I18n.t("Gerilim", "Voltage");
+                    value: AppState.battery-mv >= 0 ? AppState.battery-mv + " mV" : "—";
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+            Card {
+                title: I18n.t("Aktif profil", "Active profile");
+                Stat {
+                    label: I18n.t("Cihazda seçili", "Selected on device");
+                    value: AppState.active-profile >= 0 ? AppState.profile-names[AppState.active-profile] : "—";
+                }
+            }
+            Card {
+                title: "DPI";
+                Stat {
+                    label: AppState.active-stage >= 0 ? I18n.t("Aşama ", "Stage ") + (AppState.active-stage + 1) + " / " + AppState.stage-count : I18n.t("Aktif aşama", "Active stage");
+                    value: AppState.active-dpi > 0 ? AppState.active-dpi : "—";
+                    unit: "DPI";
+                }
+            }
+            Card {
+                title: I18n.t("Raporlama Hızı", "Polling Rate");
+                Stat {
+                    label: I18n.t("Aktif USB hızı", "Active USB rate");
+                    value: AppState.rate-hz > 0 ? AppState.rate-hz : "—";
+                    unit: "Hz";
+                }
+            }
+        }
+
+        Card {
+            title: I18n.t("Fare", "Mouse");
+            subtitle: I18n.t("VXE Dragonfly R1 SE+ · renk seçimi yalnızca görseldir", "VXE Dragonfly R1 SE+ · colour choice is cosmetic only");
+            HorizontalLayout {
+                alignment: center;
+                MouseStage { }
+            }
+        }
+
+        Card {
+            title: I18n.t("Hızlı profil değiştirme", "Quick profile switch");
+            subtitle: I18n.t("Seçili profile geçilir, geri okuma ile doğrulanır.", "Switches to the selected profile, verified by read-back.");
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                for name[i] in AppState.profile-names: Rectangle {
+                    height: 34px;
+                    min-width: 96px;
+                    border-radius: 8px;
+                    background: i == AppState.active-profile ? Tone.primary : (q-ta.has-hover ? Tone.border : Tone.container-high);
+                    border-width: 1px;
+                    border-color: i == AppState.active-profile ? Tone.primary : Tone.border;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: name;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: i == AppState.active-profile ? Tone.on-primary : Tone.on-surface;
+                        }
+                    }
+                    q-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            if i != AppState.active-profile {
+                                AppState.switch-profile(i);
+                            }
+                        }
+                    }
+                }
+            }
+            DryRunNote { }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ DPI
+component StageCard inherits Rectangle {
+    in property <StageVM> stage;
+    in property <bool> active;
+    in property <bool> selected;
+    callback color-clicked();
+    callback activate();
+    callback commit(int, int);     // x, y
+    property <int> vx: root.stage.x;
+    property <int> vy: root.stage.y;
+    min-width: 220px;
+    height: 132px;
+    border-radius: 12px;
+    GlassFill { }
+    Rectangle {
+        border-radius: 12px;
+        border-width: root.active ? 2px : 0px;
+        border-color: Tone.pill;
+    }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            // coloured dot: opens the LED colour editor for this stage
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: (dot-ta.has-hover || root.selected) ? Tone.track : transparent;
+                Dot {
+                    x: 5px;
+                    y: 5px;
+                    fill: root.stage.color;
+                }
+                dot-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.color-clicked(); }
+                }
+            }
+            Text {
+                text: I18n.t("Aşama ", "Stage ") + (root.stage.index + 1);
+                font-size: 13px;
+                font-weight: 700;
+                color: Tone.on-surface;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.active: Chip {
+                text: I18n.t("Aktif", "Active");
+                tint: Tone.on-surface;
+                y: 0px;
+            }
+            if !root.active: AtkButton {
+                text: I18n.t("Aktif yap", "Make active");
+                height: 24px;
+                min-width: 60px;
+                clicked => { root.activate(); }
+            }
+        }
+        if !root.stage.known: Text {
+            text: I18n.t("okunamıyor", "unreadable");
+            font-size: 12px;
+            color: Tone.muted;
+        }
+        if root.stage.known: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: AppState.link-xy ? "X/Y" : "X";
+                font-size: 12px;
+                color: Tone.muted;
+                vertical-alignment: center;
+                min-width: 26px;
+            }
+            NumBox {
+                value: root.vx;
+                committed(v) => {
+                    root.vx = clamp(round(v / 50) * 50, AppState.dpi-min, AppState.dpi-max);
+                    if AppState.link-xy {
+                        root.vy = root.vx;
+                    }
+                    root.commit(root.vx, root.vy);
+                }
+            }
+            AtkSlider {
+                horizontal-stretch: 1;
+                minimum: AppState.dpi-min;
+                maximum: AppState.dpi-max;
+                value: root.vx;
+                changed(v) => {
+                    root.vx = round(v / 50) * 50;
+                    if AppState.link-xy {
+                        root.vy = root.vx;
+                    }
+                }
+                released(v) => { root.commit(root.vx, root.vy); }
+            }
+        }
+        if root.stage.known && !AppState.link-xy: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Y";
+                font-size: 12px;
+                color: Tone.muted;
+                vertical-alignment: center;
+                min-width: 26px;
+            }
+            NumBox {
+                value: root.vy;
+                committed(v) => {
+                    root.vy = clamp(round(v / 50) * 50, AppState.dpi-min, AppState.dpi-max);
+                    root.commit(root.vx, root.vy);
+                }
+            }
+            AtkSlider {
+                horizontal-stretch: 1;
+                minimum: AppState.dpi-min;
+                maximum: AppState.dpi-max;
+                value: root.vy;
+                changed(v) => { root.vy = round(v / 50) * 50; }
+                released(v) => { root.commit(root.vx, root.vy); }
+            }
+        }
+    }
+}
+
+export component DpiPage inherits VerticalLayout {
+    spacing: 14px;
+    alignment: start;
+
+    function select(s: StageVM) {
+        AppState.selected-stage = s.index;
+        AppState.edit-x = s.x;
+        AppState.edit-y = s.y;
+        AppState.edit-r = s.cr;
+        AppState.edit-g = s.cg;
+        AppState.edit-b = s.cb;
+        AppState.edit-hex = s.hex;
+        AppState.edit-color-known = s.has-color;
+    }
+
+    PageHeader {
+        title: I18n.t("DPI Ayarları", "DPI");
+        subtitle: I18n.t("Sensör ", "Sensor ") + AppState.sensor-name + " · " + AppState.dpi-min + "–" + AppState.dpi-max + I18n.t(" DPI · aktif aşama kabloda 0 tabanlıdır (burada 1'den gösterilir)", " DPI · the active stage is 0-based on the wire (shown from 1 here)");
+    }
+
+    if AppState.conn-state != 4: Gate { }
+
+    if AppState.conn-state == 4: VerticalLayout {
+        spacing: 14px;
+        Card {
+            title: I18n.t("Aşama sayısı", "Stage count");
+            subtitle: AppState.stage-count + I18n.t(" aşama etkin · kaydırıcıyı bırakınca ya da kutuya yazıp Enter'a basınca değer yazılır (geri okunur)", " stages enabled · the value is written (and read back) when you release the slider or type in the box and press Enter");
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                AtkButton {
+                    text: "−";
+                    min-width: 32px;
+                    enabled: AppState.edit-stage-count > 1;
+                    clicked => { AppState.edit-stage-count = AppState.edit-stage-count - 1; }
+                }
+                Text {
+                    text: AppState.edit-stage-count;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    min-width: 24px;
+                }
+                AtkButton {
+                    text: "+";
+                    min-width: 32px;
+                    enabled: AppState.edit-stage-count < 8;
+                    clicked => { AppState.edit-stage-count = AppState.edit-stage-count + 1; }
+                }
+                AtkButton {
+                    text: I18n.t("Sayıyı uygula", "Apply count");
+                    primary: true;
+                    clicked => { AppState.set-stage-count(AppState.edit-stage-count); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                AtkSwitch {
+                    text: I18n.t("X ve Y bağlı", "X and Y linked");
+                    checked <=> AppState.link-xy;
+                }
+            }
+            DryRunNote { }
+        }
+
+        GridLayout {
+            spacing: 14px;
+            for s[i] in AppState.stages-top: StageCard {
+                row: floor(i / 2);
+                col: mod(i, 2);
+                stage: s;
+                active: s.index == AppState.active-stage;
+                selected: s.index == AppState.selected-stage && AppState.color-editor-open;
+                color-clicked => {
+                    root.select(s);
+                    AppState.color-editor-open = true;
+                }
+                activate => { AppState.set-active-stage(s.index); }
+                commit(x, y) => { AppState.set-stage-dpi(s.index, x, y); }
+            }
+            for s[i] in AppState.stages-bottom: StageCard {
+                row: 2 + floor(i / 2);
+                col: mod(i, 2);
+                stage: s;
+                active: s.index == AppState.active-stage;
+                selected: s.index == AppState.selected-stage && AppState.color-editor-open;
+                color-clicked => {
+                    root.select(s);
+                    AppState.color-editor-open = true;
+                }
+                activate => { AppState.set-active-stage(s.index); }
+                commit(x, y) => { AppState.set-stage-dpi(s.index, x, y); }
+            }
+        }
+
+        if AppState.selected-stage >= 0 && AppState.color-editor-open: Card {
+            title: I18n.t("LED rengi · aşama ", "LED colour · stage ") + (AppState.selected-stage + 1);
+            subtitle: I18n.t("DPI renk bloğu 0x002C–0x004B, [R, G, B, sağlama] olarak saklanır. \"Rengi uygula\"ya basana kadar hiçbir şey gönderilmez.", "The DPI colour block 0x002C–0x004B is stored as [R, G, B, checksum]. Nothing is sent until you press \"Apply colour\".");
+            if !AppState.edit-color-known: Text {
+                text: I18n.t("Bu aşamanın renk alanı okunamadı (veya sağlama baytı hatalı); Yenile ile yeniden okuyun. Uygularsanız üzerine yazılır.", "This stage's colour field could not be read (or its checksum is bad); re-read with Refresh. Applying will overwrite it.");
+                font-size: 11px;
+                color: Tone.warn;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                for p in AppState.color-presets: Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: p.color;
+                    border-width: p.hex == AppState.edit-hex ? 3px : 1px;
+                    border-color: p.hex == AppState.edit-hex ? Tone.primary : Tone.border;
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { AppState.color-preset(p.hex); }
+                    }
+                }
+            }
+            for ch[k] in ["R", "G", "B"]: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: ch;
+                    min-width: 24px;
+                    font-size: 12px;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                }
+                AtkSlider {
+                    horizontal-stretch: 1;
+                    minimum: 0;
+                    maximum: 255;
+                    value: k == 0 ? AppState.edit-r : (k == 1 ? AppState.edit-g : AppState.edit-b);
+                    changed(v) => {
+                        if k == 0 {
+                            AppState.edit-r = round(v);
+                        } else if k == 1 {
+                            AppState.edit-g = round(v);
+                        } else {
+                            AppState.edit-b = round(v);
+                        }
+                        AppState.color-rgb-edited();
+                    }
+                }
+                Text {
+                    text: k == 0 ? AppState.edit-r : (k == 1 ? AppState.edit-g : AppState.edit-b);
+                    min-width: 36px;
+                    font-size: 12px;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Rectangle {
+                    width: 44px;
+                    height: 32px;
+                    border-radius: 8px;
+                    background: rgb(AppState.edit-r, AppState.edit-g, AppState.edit-b);
+                    border-width: 1px;
+                    border-color: Tone.border;
+                }
+                AtkInput {
+                    width: 120px;
+                    placeholder-text: "#RRGGBB";
+                    text <=> AppState.edit-hex;
+                    edited(t) => { AppState.color-hex-typed(t); }
+                    accepted(t) => { AppState.color-hex-typed(t); }
+                }
+                AtkButton {
+                    text: I18n.t("Rengi uygula", "Apply colour");
+                    primary: true;
+                    clicked => { AppState.set-stage-color(AppState.selected-stage, AppState.edit-r, AppState.edit-g, AppState.edit-b); }
+                }
+                AtkButton {
+                    text: I18n.t("Kapat", "Close");
+                    clicked => { AppState.color-editor-open = false; }
+                }
+            }
+            DryRunNote { }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Performans
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 600;
+            color: Tone.on-surface;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+    }
+    Rectangle {
+        width: 150px;
+        HorizontalLayout {
+            alignment: end;
+            @children
+        }
+    }
+}
+
+export component PerformancePage inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 14px;
+    alignment: start;
+
+    PageHeader {
+        title: I18n.t("Parametre Ayarları", "Parameter Settings");
+        subtitle: I18n.t("Sensör algoritmaları, uyku süresi, kalkış mesafesi, tuş debounce ve raporlama hızı", "Sensor algorithms, sleep time, lift-off distance, button debounce and polling rate");
+    }
+
+    if AppState.conn-state != 4: Gate { }
+
+    if AppState.conn-state == 4: GridLayout {
+        spacing: 14px;
+        Card {
+            row: 0;
+            col: 0;
+            colspan: 2;
+            title: I18n.t("Sensör düzeltmeleri", "Sensor corrections");
+            SettingRow {
+                label: I18n.t("Hareket Senkronizasyonu", "Motion Sync");
+                hint: I18n.t("Sensör karelerini USB raporlamasıyla hizalar", "Aligns sensor frames with USB reporting");
+                AtkSwitch {
+                    checked <=> AppState.motion-sync;
+                    toggled => { AppState.set-motion-sync(self.checked); }
+                }
+            }
+            SettingRow {
+                label: I18n.t("Düz Çizgi Düzeltmesi", "Straight-line Correction");
+                hint: I18n.t("Açı yakalama (linearCorrection)", "Angle snapping (linearCorrection)");
+                AtkSwitch {
+                    checked <=> AppState.angle-snap;
+                    toggled => { AppState.set-angle-snap(self.checked); }
+                }
+            }
+            SettingRow {
+                label: I18n.t("Dalgalanma Düzeltmesi", "Ripple Correction");
+                hint: I18n.t("Yüksek DPI'da titremeyi yumuşatır (ripple)", "Smooths jitter at high DPI (ripple)");
+                AtkSwitch {
+                    checked <=> AppState.ripple;
+                    toggled => { AppState.set-ripple(self.checked); }
+                }
+            }
+            SettingRow {
+                label: I18n.t("Ultra Uzun Menzil Modu", "Ultra Long Range Mode");
+                hint: I18n.t("Salt okunur · DOĞRULANMADI: ATK HUB bu anahtarı gösterir (alıcı komutu 0x16/0x17) ama anlamı donanımda okunmadı; yazılmaz.", "Read-only · UNCONFIRMED: ATK HUB shows this switch (receiver command 0x16/0x17) but its meaning was not read on hardware; it is never written.");
+                AtkSwitch {
+                    enabled: false;
+                    checked: false;
+                }
+            }
+        }
+
+        Card {
+            row: 1;
+            col: 0;
+            colspan: 2;
+            title: I18n.t("Zamanlama", "Timing");
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: I18n.t("Uyku Süresi", "Sleep Time");
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Tone.on-surface;
+                }
+                Segmented {
+                    model: [I18n.t("30 sn", "30 s"), I18n.t("1 dk", "1 min"), I18n.t("2 dk", "2 min"), I18n.t("3 dk", "3 min"), I18n.t("5 dk", "5 min"), I18n.t("20 dk", "20 min"), I18n.t("25 dk", "25 min"), I18n.t("30 dk", "30 min")];
+                    current-index <=> AppState.sleep-index;
+                    selected(i) => { AppState.set-sleep([30, 60, 120, 180, 300, 1200, 1500, 1800][i]); }
+                }
+                Text {
+                    text: I18n.t("Sensör uykusunu da açar ve aynı süreyi yazar (ATK HUB ile aynı iki blok).", "Also enables sensor sleep and writes the same time (the same two blocks as ATK HUB).");
+                    font-size: 10px;
+                    color: Tone.muted;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: I18n.t("LOD (kalkış mesafesi)", "LOD (lift-off distance)");
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Tone.on-surface;
+                }
+                Segmented {
+                    model: ["1 mm", "2 mm"];
+                    current-index <=> AppState.lod-index;
+                    selected(i) => { AppState.set-lod([1, 2][i]); }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: I18n.t("Tuş Debounce", "Button Debounce");
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Tone.on-surface;
+                }
+                Segmented {
+                    model: ["0 ms", "1 ms", "2 ms", "4 ms", "8 ms", "15 ms", "20 ms"];
+                    current-index <=> AppState.debounce-index;
+                    selected(i) => { AppState.set-debounce([0, 1, 2, 4, 8, 15, 20][i]); }
+                }
+                Text {
+                    text: I18n.t("4 ms altı değerler çift tıklamaya yol açabilir.", "Values below 4 ms may cause double clicks.");
+                    font-size: 10px;
+                    color: Tone.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Card {
+            row: 2;
+            col: 0;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("Sensör Örnekleme Hızı", "Sensor Sampling Rate");
+            subtitle: I18n.t("Sensör çalışma modu (0xB5 bayt 9). Rekabetçi firmware daha yüksek örnekleme sağlar; ATK HUB bu fare için yalnızca iki seçenek sunar.", "Sensor operating mode (0xB5 byte 9). Competitive firmware gives higher sampling; ATK HUB offers only two options for this mouse.");
+            Segmented {
+                model: [I18n.t("Temel Mod", "Basic Mode"), I18n.t("ATK Shard Rekabetçi Firmware", "ATK Shard Competitive Firmware")];
+                current-index: AppState.sensor-model-index;
+                enabled: AppState.sensor-model-index >= 0;
+                selected(i) => { AppState.set-sensor-model(i); }
+            }
+            Text {
+                text: AppState.sensor-model-index >= 0
+                    ? I18n.t("Yalnızca sensör modeli baytı değişir; uyku bayrağı ve süresi okunduğu gibi geri yazılır.", "Only the sensor-model byte changes; the sleep flag and time are written back as read.")
+                    : I18n.t("Mevcut değer bu iki seçenekten biri değil; güvenlik için değiştirilemez.", "The current value is neither of these two options; it cannot be changed for safety.");
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+            Text {
+                text: AppState.sensor-model-note + I18n.t(" · uyku bayrağı ", " · sleep flag ") + AppState.perf-sleep-enabled;
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+
+        Card {
+            row: root.narrow ? 3 : 2;
+            col: root.narrow ? 0 : 1;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("DPI Işık Efekti", "DPI Light Effect");
+            subtitle: AppState.writes-enabled ? I18n.t("Canlı yazma · yazdıktan sonra geri okunup doğrulanır", "Live write · read back and verified after writing") : I18n.t("Deneme modu · kare gönderilmez (yazmak için --enable-writes)", "Dry-run mode · no frame is sent (use --enable-writes to write)");
+            Segmented {
+                model: [I18n.t("Kapat", "Off"), I18n.t("Sürekli Açık", "Steady On"), I18n.t("Nefes Alma", "Breathing")];
+                current-index <=> AppState.dpi-light-index;
+                enabled: AppState.dpi-light-writable;
+                selected(i) => { AppState.set-dpi-light(i); }
+            }
+            Text {
+                text: I18n.t("0x004C (8 bayt) farenin gerçek değerinden okunur: ", "0x004C (8 bytes) is read from the mouse's real value: ") + AppState.dpi-light-note + I18n.t(". Yalnızca mod ve açık/kapalı bayt çifti değişir; parlaklık ve hız okunduğu gibi geri yazılır. Bilinmeyen bir değer okunursa kart kilitli kalır.", ". Only the mode and the on/off byte pair change; brightness and speed are written back as read. If an unknown value is read, the card stays locked.");
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+
+        // bottom polling bar
+        Card {
+            row: 4;
+            col: 0;
+            colspan: 2;
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    min-width: 130px;
+                    Text {
+                        text: I18n.t("Raporlama Hızı", "Polling Rate");
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Tone.on-surface;
+                    }
+                    Text {
+                        text: I18n.t("1K alıcı: en çok 1000 Hz", "1K receiver: up to 1000 Hz");
+                        font-size: 10px;
+                        color: Tone.muted;
+                    }
+                }
+                Segmented {
+                    horizontal-stretch: 1;
+                    model: ["125", "250", "500", "1K"];
+                    current-index <=> AppState.rate-index;
+                    selected(i) => { AppState.set-rate([125, 250, 500, 1000][i]); }
+                }
+            }
+        }
+
+        DryRunNote {
+            row: 5;
+            col: 0;
+            colspan: 2;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Tuş Atama
+export component ButtonsPage inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 14px;
+    alignment: start;
+    property <int> sel: max(0, min(AppState.selected-button, AppState.buttons.length - 1));
+
+    PageHeader {
+        title: I18n.t("Tuş Atama", "Key Bindings");
+        subtitle: I18n.t("Şemadan bir tuş seçin; atamayı sağdaki panelden değiştirin. 0x60–0x77 arasındaki altı yuva. Desteklenen: fare tuşları, DPI döngü / + / −, devre dışı ve onboard makro ataması.", "Pick a button on the diagram and change its binding in the panel on the right. Six slots between 0x60–0x77. Supported: mouse buttons, DPI cycle / + / −, disabled and onboard macro binding.");
+    }
+
+    if AppState.conn-state != 4: Gate { }
+
+    if AppState.conn-state == 4: GridLayout {
+        spacing: 14px;
+        Card {
+            row: 0;
+            col: 0;
+            title: I18n.t("Fare şeması", "Mouse diagram");
+            subtitle: I18n.t("Bir etikete ya da noktaya tıklayın; sağdaki panelle eşleşir.", "Click a label or dot; it matches the panel on the right.");
+            HorizontalLayout {
+                alignment: center;
+                MouseStage {
+                    callouts: true;
+                    selected: root.sel;
+                    picked(i) => { AppState.selected-button = i; }
+                }
+            }
+        }
+
+        Card {
+            row: root.narrow ? 1 : 0;
+            col: root.narrow ? 0 : 1;
+            title: I18n.t("Seçili tuş: ", "Selected button: ") + (AppState.buttons.length > 0 ? AppState.buttons[root.sel].name : "—");
+            subtitle: I18n.t("Her değişiklik tek bir 4 baytlık yuvayı yazar, ardından çifti geri okur. Başka bir tuşa Sol Tık atanmadıkça Sol Tık kaldırılamaz.", "Each change writes a single 4-byte slot, then reads the pair back. Left Click cannot be removed unless Left Click is assigned to another button.");
+            if AppState.buttons.length > 0: VerticalLayout {
+                spacing: 8px;
+                Rectangle {
+                    border-radius: 10px;
+                    background: Tone.container-high;
+                    border-width: 1px;
+                    border-color: Tone.primary.transparentize(0.6);
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: I18n.t("Şu an: ", "Current: ") + AppState.buttons[root.sel].current;
+                            font-size: 12px;
+                            color: Tone.on-surface;
+                            wrap: word-wrap;
+                        }
+                        if AppState.buttons[root.sel].editable: Text {
+                            text: AppState.buttons[root.sel].default-hint;
+                            font-size: 11px;
+                            color: Tone.muted;
+                            wrap: word-wrap;
+                        }
+                        if AppState.buttons[root.sel].note != "": Text {
+                            text: AppState.buttons[root.sel].note;
+                            font-size: 11px;
+                            color: Tone.warn;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: I18n.t("Yeni atama", "New binding");
+                                font-size: 12px;
+                                color: Tone.muted;
+                                vertical-alignment: center;
+                            }
+                            AtkCombo {
+                                horizontal-stretch: 1;
+                                enabled: AppState.buttons[root.sel].editable;
+                                model: AppState.button-actions;
+                                current-index: AppState.buttons[root.sel].choice;
+                                selected(v) => { AppState.set-button(root.sel, self.current-index); }
+                            }
+                        }
+                        Text {
+                            text: I18n.t("Makro ata (onboard makro yuvası → bu tuş)", "Bind macro (onboard macro slot → this button)");
+                            font-size: 12px;
+                            color: Tone.muted;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AtkCombo {
+                                width: 110px;
+                                enabled: AppState.buttons[root.sel].macro-ok;
+                                model: [I18n.t("Makro 1", "Macro 1"), I18n.t("Makro 2", "Macro 2"), I18n.t("Makro 3", "Macro 3"), I18n.t("Makro 4", "Macro 4"), I18n.t("Makro 5", "Macro 5"), I18n.t("Makro 6", "Macro 6"), I18n.t("Makro 7", "Macro 7"), I18n.t("Makro 8", "Macro 8"), I18n.t("Makro 9", "Macro 9"), I18n.t("Makro 10", "Macro 10"), I18n.t("Makro 11", "Macro 11"), I18n.t("Makro 12", "Macro 12")];
+                                current-index <=> AppState.bind-macro-pick;
+                            }
+                            AtkCombo {
+                                horizontal-stretch: 1;
+                                enabled: AppState.buttons[root.sel].macro-ok;
+                                model: [I18n.t("Bırakınca dur", "Stop on release"), I18n.t("Sonraki basışa kadar tekrarla", "Repeat until next press"), I18n.t("Herhangi bir tuşa kadar tekrarla", "Repeat until any key")];
+                                current-index <=> AppState.bind-mode-pick;
+                            }
+                            AtkButton {
+                                text: I18n.t("Ata", "Bind");
+                                enabled: AppState.buttons[root.sel].macro-ok && !AppState.busy;
+                                clicked => { AppState.bind-macro(root.sel, AppState.bind-macro-pick, AppState.bind-mode-pick); }
+                            }
+                        }
+                        Text {
+                            text: I18n.t("Dolu bir makro yuvası gerekir (Makro sayfasında okuyun ya da yazın). Tek Sol Tık tuşuna makro atanamaz.", "A filled macro slot is required (read or write one on the Macros page). A macro cannot be bound to the only Left Click button.");
+                            font-size: 10px;
+                            color: Tone.muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                // compact overview: pick a slot here too
+                for b in AppState.buttons: Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: b.index == root.sel ? Tone.primary-soft : (row-ta.has-hover ? Tone.container-high : transparent);
+                    border-width: b.index == root.sel ? 1px : 0px;
+                    border-color: Tone.primary.transparentize(0.5);
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Text {
+                            text: b.name;
+                            font-size: 12px;
+                            font-weight: b.index == root.sel ? 700 : 500;
+                            color: b.index == root.sel ? Tone.primary : Tone.on-surface;
+                            vertical-alignment: center;
+                            min-width: 110px;
+                        }
+                        Text {
+                            text: b.current;
+                            font-size: 11px;
+                            color: Tone.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    row-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { AppState.selected-button = b.index; }
+                    }
+                }
+            }
+            Text {
+                text: I18n.t("Klavye kısayolları ve diğer sınıflar salt okunur gösterilir (kodlamaları DOĞRULANMADI); yalnızca açıkça seçtiğiniz makro ataması bunların üzerine yazar.", "Keyboard shortcuts and other classes are shown read-only (their encoding is UNCONFIRMED); only a macro binding you explicitly choose overwrites them.");
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+            DryRunNote { }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Makro
+export component MacrosPage inherits VerticalLayout {
+    spacing: 14px;
+    alignment: start;
+
+    PageHeader {
+        title: I18n.t("Makro", "Macros");
+        subtitle: I18n.t("Fare üzerindeki 12 makro yuvası (0x300 + 0x180·i). Bir yuvaya tıklayınca yalnızca o yuva okunur ve düzenleyicide açılır; hiçbir şey kendiliğinden okunmaz.", "The 12 macro slots on the mouse (0x300 + 0x180·i). Clicking a slot reads only that slot and opens it in the editor; nothing is read automatically.");
+        AtkButton {
+            text: I18n.t("Makroları oku", "Read macros");
+            primary: true;
+            enabled: !AppState.busy && AppState.conn-state == 4;
+            clicked => { AppState.read-macros(); }
+        }
+    }
+
+    if AppState.conn-state != 4: Gate { }
+
+    if AppState.conn-state == 4: VerticalLayout {
+        spacing: 14px;
+        if AppState.macro-note != "": Text {
+            text: AppState.macro-note;
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        if !AppState.macro-read: Text {
+            text: I18n.t("Yuva sayaçları henüz okunmadı. \"Makroları oku\" 13 salt okunur sorgu gönderir; bir yuvaya tıklamak yalnızca o yuvayı okur.", "Slot counters have not been read yet. \"Read macros\" sends 13 read-only queries; clicking a slot reads only that slot.");
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+
+        GridLayout {
+            spacing: 10px;
+            for m[i] in AppState.macro-slots: Rectangle {
+                row: floor(i / 3);
+                col: mod(i, 3);
+                height: 64px;
+                border-radius: 12px;
+                GlassFill { }
+                Rectangle {
+                    border-radius: 12px;
+                    border-width: m.index == AppState.macro-selected ? 2px : (m.filled ? 1.5px : 0px);
+                    border-color: m.index == AppState.macro-selected ? Tone.primary : Tone.pill;
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: m.title;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Tone.on-surface;
+                    }
+                    Text {
+                        text: m.detail;
+                        font-size: 11px;
+                        color: Tone.muted;
+                        overflow: elide;
+                    }
+                }
+                TouchArea {
+                    enabled: !AppState.busy;
+                    mouse-cursor: AppState.busy ? MouseCursor.default : MouseCursor.pointer;
+                    clicked => { AppState.macro-open(m.index); }
+                }
+            }
+        }
+
+        if AppState.macro-selected < 0: Text {
+            text: I18n.t("Bir yuva seçin: olayları okunur, sonra ekleyebilir, sıralayabilir, düzenleyebilir ve silebilirsiniz.", "Select a slot: its events are read, then you can add, reorder, edit and delete them.");
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+
+        if AppState.macro-selected >= 0: Card {
+            title: I18n.t("Makro ", "Macro ") + (AppState.macro-selected + 1) + I18n.t(" düzenleyici", " editor");
+            subtitle: AppState.macro-slot-note;
+            DryRunNote { }
+
+            // ---- event form ----
+            HorizontalLayout {
+                spacing: 8px;
+                AtkCombo {
+                    width: 150px;
+                    model: [I18n.t("Klavye tuşu", "Keyboard key"), I18n.t("Değiştirici", "Modifier"), I18n.t("Fare tuşu", "Mouse button"), I18n.t("Medya", "Media"), I18n.t("Tekerlek", "Wheel")];
+                    current-index <=> AppState.macro-kind-pick;
+                }
+                if AppState.macro-kind-pick != 4: AtkCombo {
+                    width: 130px;
+                    model: [I18n.t("Bas", "Press"), I18n.t("Bırak", "Release"), I18n.t("Bas + bırak", "Press + release")];
+                    current-index <=> AppState.macro-edge-pick;
+                }
+                AtkInput {
+                    horizontal-stretch: 1;
+                    text <=> AppState.macro-value;
+                    placeholder-text: [
+                        I18n.t("A, 5, F7, Enter, Space, 0x28…", "A, 5, F7, Enter, Space, 0x28…"),
+                        I18n.t("Ctrl, Shift, Alt, Win", "Ctrl, Shift, Alt, Win"),
+                        I18n.t("sol, sağ, orta, geri, ileri", "left, right, middle, back, forward"),
+                        I18n.t("Oynat/Duraklat, Sonraki, Önceki, Sessiz, Ses +, Ses −", "Play/Pause, Next, Previous, Mute, Volume +, Volume −"),
+                        I18n.t("yukarı veya aşağı", "up or down")
+                    ][AppState.macro-kind-pick];
+                    accepted(t) => { AppState.macro-add-event(); }
+                }
+                AtkInput {
+                    width: 90px;
+                    text <=> AppState.macro-delay;
+                    placeholder-text: I18n.t("gecikme ms", "delay ms");
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                AtkButton {
+                    text: I18n.t("Ekle", "Add");
+                    enabled: AppState.macro-events.length < 70;
+                    clicked => { AppState.macro-add-event(); }
+                }
+                AtkButton {
+                    text: I18n.t("Seçili olayı güncelle", "Update selected event");
+                    enabled: AppState.macro-selected-event >= 0;
+                    clicked => { AppState.macro-update-event(); }
+                }
+            }
+            Text {
+                text: I18n.t("Gecikme her olayın kendi alanıdır (0 yazılırsa 1 ms olur, en çok 65535). Bir olaya tıklayınca formda düzenlenebilir. Tekerlek eklenince ATK HUB gibi yönlü + durdurma çifti yazılır. En çok 70 olay.", "Delay is a per-event field (0 becomes 1 ms, max 65535). Click an event to edit it in the form. Adding a wheel event writes a direction + stop pair like ATK HUB. Up to 70 events.");
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+
+            // ---- event list ----
+            if AppState.macro-events.length == 0: Text {
+                text: I18n.t("Bu yuvada olay yok.", "This slot has no events.");
+                font-size: 11px;
+                color: Tone.muted;
+            }
+            for ev[i] in AppState.macro-events: Rectangle {
+                height: 32px;
+                border-radius: 8px;
+                background: ev.selected ? Tone.primary-soft : Tone.container-high;
+                border-width: ev.selected ? 1px : 0px;
+                border-color: Tone.primary.transparentize(0.5);
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { AppState.macro-select-event(i); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text { text: (i + 1) + "."; font-size: 11px; color: Tone.muted; vertical-alignment: center; min-width: 26px; }
+                    Text {
+                        text: ev.text;
+                        font-size: 12px;
+                        color: ev.warn ? Tone.warn : Tone.on-surface;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text { text: ev.delay; font-size: 11px; color: Tone.muted; vertical-alignment: center; min-width: 64px; horizontal-alignment: right; }
+                    Rectangle {
+                        width: 24px;
+                        Text {
+                            text: "▲";
+                            font-size: 11px;
+                            color: i > 0 ? Tone.on-surface : Tone.muted.transparentize(0.6);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            enabled: i > 0;
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { AppState.macro-move-event(i, -1); }
+                        }
+                    }
+                    Rectangle {
+                        width: 24px;
+                        Text {
+                            text: "▼";
+                            font-size: 11px;
+                            color: i < AppState.macro-events.length - 1 ? Tone.on-surface : Tone.muted.transparentize(0.6);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            enabled: i < AppState.macro-events.length - 1;
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { AppState.macro-move-event(i, 1); }
+                        }
+                    }
+                    Rectangle {
+                        width: 24px;
+                        Text { text: "✕"; font-size: 12px; color: Tone.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { AppState.macro-remove-event(i); }
+                        }
+                    }
+                }
+            }
+
+            // ---- actions ----
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                AtkButton {
+                    text: AppState.writes-enabled ? I18n.t("Kaydet (yaz + doğrula)", "Save (write + verify)") : I18n.t("Kaydet (deneme)", "Save (dry run)");
+                    primary: true;
+                    enabled: AppState.macro-events.length > 0 && !AppState.busy;
+                    clicked => { AppState.macro-save(); }
+                }
+                AtkButton {
+                    text: I18n.t("Yuvayı temizle", "Clear slot");
+                    enabled: !AppState.busy && !AppState.macro-clear-pending;
+                    clicked => { AppState.macro-clear-pending = true; }
+                }
+                AtkButton {
+                    text: I18n.t("Yeniden oku", "Re-read");
+                    enabled: !AppState.busy;
+                    clicked => { AppState.macro-open(AppState.macro-selected); }
+                }
+                AtkButton {
+                    text: I18n.t("Taslağı boşalt", "Empty draft");
+                    enabled: AppState.macro-events.length > 0;
+                    clicked => { AppState.macro-clear-events(); }
+                }
+                AtkButton {
+                    text: I18n.t("Kapat", "Close");
+                    clicked => { AppState.macro-close(); }
+                }
+            }
+            if AppState.macro-dirty: Text {
+                text: I18n.t("Kaydedilmemiş değişiklikler var.", "There are unsaved changes.");
+                font-size: 11px;
+                color: Tone.warn;
+            }
+            if AppState.macro-clear-pending: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: I18n.t("Makro ", "Macro ") + (AppState.macro-selected + 1) + I18n.t(" yuvasının olayları fareden silinsin mi? Sayaç 0xFF yapılır (boş yuva). Bu yuvaya bağlı tuşlar boş bir makroyu tetikler.", " — delete this slot's events from the mouse? The counter becomes 0xFF (empty slot). Buttons bound to this slot will trigger an empty macro.");
+                    font-size: 11px;
+                    color: Tone.warn;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    AtkButton {
+                        text: AppState.writes-enabled ? I18n.t("Temizlemeyi onayla", "Confirm clear") : I18n.t("Temizle (deneme)", "Clear (dry run)");
+                        primary: true;
+                        enabled: !AppState.busy;
+                        clicked => {
+                            AppState.macro-clear-pending = false;
+                            AppState.macro-clear-slot();
+                        }
+                    }
+                    AtkButton {
+                        text: I18n.t("İptal", "Cancel");
+                        clicked => { AppState.macro-clear-pending = false; }
+                    }
+                }
+            }
+            if AppState.macro-report.length > 0: VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: I18n.t("Son kaydetme / temizleme", "Last save / clear");
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Tone.on-surface;
+                }
+                for line in AppState.macro-report: Text {
+                    text: line;
+                    font-size: 11px;
+                    color: Tone.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Görünüm
+export component SettingsPage inherits VerticalLayout {
+    spacing: 14px;
+    alignment: start;
+
+    PageHeader {
+        title: I18n.t("Görünüm", "Appearance");
+        subtitle: I18n.t("Arka plan koyu ve açık temada görünür. Cihaza hiçbir şey gönderilmez; ayar config.toml içindeki [ui] bölümüne kaydedilir.", "The background is visible in both the dark and light themes. Nothing is sent to the device; the setting is saved to the [ui] section of config.toml.");
+    }
+
+    Card {
+        title: I18n.t("Arka plan", "Background");
+        subtitle: I18n.t("Duvar kağıdı keskin gösterilir; yalnızca kartlar, kenar çubuğu ve çekmeceler önceden bulanıklaştırılmış kopyasıyla buzlu cam olur.", "The wallpaper is shown sharp; only cards, the sidebar and drawers get frosted glass from a pre-blurred copy.");
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: I18n.t("Kaynak", "Source");
+                font-size: 12px;
+                color: Tone.muted;
+                vertical-alignment: center;
+                min-width: 80px;
+            }
+            AtkCombo {
+                width: 240px;
+                model: [I18n.t("Yerleşik duvar kağıdı", "Built-in wallpaper"), I18n.t("Özel görsel", "Custom image")];
+                current-index: AppState.bg-mode;
+                selected(v) => { AppState.set-bg-mode(self.current-index); }
+            }
+        }
+        if AppState.bg-mode == 1: HorizontalLayout {
+            spacing: 8px;
+            AtkInput {
+                horizontal-stretch: 1;
+                text <=> AppState.bg-path;
+                placeholder-text: I18n.t("Görsel yolu (.png .jpg .jpeg .webp)", "Image path (.png .jpg .jpeg .webp)");
+                accepted(t) => { AppState.apply-bg-path(t); }
+            }
+            AtkButton {
+                text: I18n.t("Dosya Seç…", "Choose File…");
+                primary: true;
+                clicked => { AppState.pick-bg-file(); }
+            }
+            AtkButton {
+                text: I18n.t("Uygula", "Apply");
+                clicked => { AppState.apply-bg-path(AppState.bg-path); }
+            }
+        }
+        if AppState.bg-note != "": Text {
+            text: AppState.bg-note;
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+    }
+
+    Card {
+        title: I18n.t("Duvar Kağıdı Galerisi", "Wallpaper Gallery");
+        subtitle: I18n.t("Bir görsele tıklayarak uygulayın. Yeni görselleri aşağıdaki klasörlerden birine bırakıp Yenile'ye basın.", "Click an image to apply it. Drop new images into one of the folders below and press Refresh.");
+        init => { AppState.scan-wallpapers(); }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: AppState.wallpaper-folders;
+                font-size: 11px;
+                color: Tone.on-surface;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            AtkButton {
+                text: I18n.t("Yenile", "Refresh");
+                enabled: !AppState.wallpapers-busy;
+                clicked => { AppState.scan-wallpapers(); }
+            }
+        }
+        if AppState.wallpapers.length == 0: Text {
+            text: AppState.wallpapers-busy ? I18n.t("Taranıyor…", "Scanning…") : I18n.t("Henüz görsel yok. .png .jpg .jpeg .webp dosyalarını yukarıdaki klasörlere bırakın.", "No images yet. Drop .png .jpg .jpeg .webp files into the folders above.");
+            font-size: 12px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            property <int> cols: max(1, floor(self.width / 176px));
+            property <length> tile-w: (self.width - (self.cols - 1) * 10px) / self.cols;
+            property <length> tile-h: self.tile-w * 0.58 + 24px;
+            property <int> rows: ceil(AppState.wallpapers.length / self.cols);
+            height: AppState.wallpapers.length == 0 ? 0px : self.rows * self.tile-h + max(0, self.rows - 1) * 10px;
+            for w[i] in AppState.wallpapers: Rectangle {
+                property <bool> current: AppState.bg-mode == 1 ? AppState.bg-path == w.path : w.name == "04_night_windowsill_left";
+                x: mod(i, parent.cols) * (parent.tile-w + 10px);
+                y: floor(i / parent.cols) * (parent.tile-h + 10px);
+                width: parent.tile-w;
+                height: parent.tile-h;
+                border-radius: 10px;
+                clip: true;
+                background: Tone.container-high;
+                border-width: self.current ? 2px : 1px;
+                border-color: self.current ? Tone.primary : Tone.border;
+                Image {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height - 24px;
+                    source: w.thumb;
+                    image-fit: cover;
+                }
+                Text {
+                    x: 8px;
+                    y: parent.height - 24px;
+                    width: parent.width - 16px;
+                    height: 24px;
+                    text: w.name;
+                    font-size: 11px;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { AppState.apply-bg-path(w.path); }
+                }
+            }
+        }
+    }
+
+    Card {
+        title: I18n.t("Sistem", "System");
+        subtitle: I18n.t("Oturum açıldığında panel sessizce sistem tepsisinde başlar (tepsi yoksa pencere açılır). Cihaza hiçbir şey gönderilmez.", "At login the panel starts quietly in the system tray (the window opens if there is no tray). Nothing is sent to the device.");
+        init => { AppState.sync-autostart(); }
+        AtkSwitch {
+            text: I18n.t("Sistemle başlat", "Start with system");
+            checked <=> AppState.autostart;
+            toggled => { AppState.autostart-changed(self.checked); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: I18n.t("Dil", "Language");
+                font-size: 12px;
+                color: Tone.muted;
+                vertical-alignment: center;
+                min-width: 80px;
+            }
+            Segmented {
+                width: 320px;
+                model: [I18n.t("Sistem", "System"), "Türkçe", "English"];
+                current-index: AppState.language-index;
+                selected(i) => { AppState.language-index = i; AppState.language-changed(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    Card {
+        title: I18n.t("Güncellemeler", "Updates");
+        subtitle: I18n.t("GitHub Releases yalnızca düğmeye bastığınızda (ya da aşağıdaki seçenek açıksa açılışta bir kez) denetlenir; arka planda sürekli kontrol yoktur.", "GitHub Releases is checked only when you press the button (or once at startup if the option below is on); there is no background checking.");
+        KeyValue { key: I18n.t("Mevcut sürüm", "Current version"); value: AppState.app-version; }
+        KeyValue { key: I18n.t("Son sürüm", "Latest version"); value: AppState.update-latest; }
+        KeyValue { key: I18n.t("Kurulum türü", "Install type"); value: AppState.update-kind; }
+        Text {
+            text: AppState.update-status;
+            font-size: 12px;
+            font-weight: 600;
+            color: Tone.on-surface;
+            wrap: word-wrap;
+        }
+        if AppState.update-progress >= 0: AtkProgress { progress: AppState.update-progress; }
+        if AppState.update-notes != "": Text {
+            text: AppState.update-notes;
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        if AppState.update-hint != "": Text {
+            text: AppState.update-hint;
+            font-size: 11px;
+            color: Tone.on-surface;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            AtkButton {
+                text: I18n.t("Güncellemeleri kontrol et", "Check for updates");
+                enabled: !AppState.update-busy;
+                clicked => { AppState.update-check(); }
+            }
+            if AppState.update-can-install && !AppState.update-restart-ready: AtkButton {
+                text: I18n.t("İndir ve kur", "Download and install");
+                primary: true;
+                enabled: !AppState.update-busy;
+                clicked => { AppState.update-install(); }
+            }
+            if AppState.update-restart-ready: AtkButton {
+                text: I18n.t("Yeniden başlat", "Restart");
+                primary: true;
+                clicked => { AppState.update-restart(); }
+            }
+        }
+        AtkSwitch {
+            text: I18n.t("Açılışta bir kez güncellemeleri denetle", "Check for updates once at startup");
+            checked <=> AppState.update-check-on-start;
+            toggled => { AppState.update-check-on-start-changed(self.checked); }
+        }
+    }
+
+    Card {
+        title: I18n.t("OSD bildirimleri", "OSD notifications");
+        subtitle: I18n.t("Düşük pil, DPI ve profil değişimlerini, otomatik profil geçişi dahil, ekranın sağ altında kısa bir cam kartla gösterir; panel tepside gizliyken de çalışır. Fare bunun için ayrıca okunmaz: fareden yapılan bir değişiklik bir sonraki okumada görünür.", "Shows low battery, DPI and profile changes, including automatic profile switches, on a small glass card at the bottom right of the screen, also while the panel is hidden in the tray. The mouse is not read more often for this: a change made on the mouse itself shows up at the next read.");
+        AtkSwitch {
+            text: I18n.t("Bildirimleri göster", "Show notifications");
+            checked <=> AppState.osd-enabled;
+            toggled => { AppState.osd-changed(self.checked); }
+        }
+        HorizontalLayout {
+            alignment: start;
+            AtkButton {
+                text: I18n.t("Önizle", "Preview");
+                clicked => { AppState.osd-preview(); }
+            }
+        }
+    }
+
+    Card {
+        title: I18n.t("Fare görseli", "Mouse picture");
+        subtitle: I18n.t("Resmî ürün fotoğraflarıyla değiştirebilirsiniz (şeffaf PNG, dikey, yaklaşık 360 × 560).", "You can replace it with official product photos (transparent PNG, portrait, about 360 × 560).");
+        Text {
+            text: I18n.t("Siyah → mouse-black.png · Beyaz → mouse-white.png\nKlasör: ", "Black → mouse-black.png · White → mouse-white.png\nFolder: ") + AppState.mouse-folder;
+            font-size: 11px;
+            color: Tone.on-surface;
+            wrap: word-wrap;
+        }
+        Text {
+            text: AppState.mouse-user-ok ? I18n.t("Bu renk için özel görsel kullanılıyor.", "A custom picture is used for this colour.") : I18n.t("Özel görsel yok: ui/assets içindeki yer tutucu görsel kullanılıyor.", "No custom picture: the placeholder from ui/assets is used.");
+            font-size: 11px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            MouseStage { }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Profiller
+export component ProfilesPage inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 14px;
+    alignment: start;
+
+    PageHeader {
+        title: I18n.t("Profiller ve Otomatik Geçiş", "Profiles and Auto-switch");
+        subtitle: I18n.t("Cihazdaki profiller ve uygulama bazlı bağlar", "Profiles on the device and per-application bindings");
+    }
+
+    GridLayout {
+        spacing: 14px;
+        Card {
+            row: 0;
+            col: 0;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("Cihaz profilleri", "Device profiles");
+            subtitle: I18n.t("Adı değiştirmek için ismin üzerine yazın (hemen kaydedilir). Profil sayısı henüz donanımda doğrulanmadı (4 varsayıldı). Kablodaki indeks 0 tabanlıdır.", "Type over a name to rename it (saved immediately). The profile count is not yet confirmed on hardware (4 assumed). The index on the wire is 0-based.");
+            for name[i] in AppState.profile-names: Rectangle {
+                height: 48px;
+                border-radius: 10px;
+                background: i == AppState.active-profile ? Tone.container-high : transparent;
+                border-width: i == AppState.active-profile ? 1px : 0px;
+                border-color: Tone.border;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    // satır içi yeniden adlandırma: yazarken ve Enter'da config.toml'a kaydedilir
+                    AtkInput {
+                        horizontal-stretch: 1;
+                        y: (parent.height - self.height) / 2;
+                        font-size: 13px;
+                        text: AppState.profile-custom[i];
+                        placeholder-text: I18n.t("Profil ", "Profile ") + (i + 1);
+                        edited(t) => { AppState.rename-profile(i, t, false); }
+                        accepted(t) => { AppState.rename-profile(i, t, true); }
+                    }
+                    if i == AppState.active-profile: Chip {
+                        text: I18n.t("Aktif", "Active");
+                        y: (parent.height - self.height) / 2;
+                    }
+                    AtkButton {
+                        y: (parent.height - self.height) / 2;
+                        text: I18n.t("Geç", "Switch");
+                        enabled: AppState.conn-state == 4 && i != AppState.active-profile;
+                        clicked => { AppState.switch-profile(i); }
+                    }
+                }
+            }
+            DryRunNote { }
+        }
+
+        Card {
+            row: root.narrow ? 1 : 0;
+            col: root.narrow ? 0 : 1;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("Otomatik geçiş bağları", "Auto-switch bindings");
+            subtitle: I18n.t("atk-hub-daemon, bağlı işlem çalışırken o profile, tüm bağlı işlemler kapanınca varsayılan profile döner. Buradaki değişiklikler canlı alınır.", "atk-hub-daemon switches to the bound profile while its process runs, and back to the default profile when all bound processes exit. Changes here are picked up live.");
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: I18n.t("Varsayılan (masaüstü) profil", "Default (desktop) profile");
+                    color: Tone.on-surface;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                AtkCombo {
+                    width: 150px;
+                    model: AppState.profile-names;
+                    current-index <=> AppState.default-profile;
+                    selected(v) => { AppState.default-profile-changed(AppState.default-profile); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                AtkInput {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    placeholder-text: I18n.t("İşlem adı (ör. cs2)", "Process name (e.g. cs2)");
+                    text <=> AppState.new-exe;
+                    accepted(t) => { AppState.add-binding(AppState.new-exe, AppState.new-profile); }
+                }
+                AtkCombo {
+                    width: 130px;
+                    model: AppState.profile-names;
+                    current-index <=> AppState.new-profile;
+                }
+                AtkButton {
+                    text: I18n.t("Ekle", "Add");
+                    primary: true;
+                    enabled: AppState.new-exe != "";
+                    clicked => { AppState.add-binding(AppState.new-exe, AppState.new-profile); }
+                }
+            }
+            if AppState.bindings.length == 0: Text {
+                text: I18n.t("Henüz bağ yok.", "No bindings yet.");
+                color: Tone.muted;
+                font-size: 12px;
+            }
+            for b[i] in AppState.bindings: Rectangle {
+                height: 44px;
+                border-radius: 10px;
+                background: Tone.container-high;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Text {
+                        text: b.exe;
+                        font-family: "monospace";
+                        font-size: 12px;
+                        color: Tone.on-surface;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Chip {
+                        text: "→ " + AppState.profile-names[b.profile];
+                        y: (parent.height - self.height) / 2;
+                    }
+                    AtkButton {
+                        y: (parent.height - self.height) / 2;
+                        text: I18n.t("Kaldır", "Remove");
+                        clicked => { AppState.remove-binding(i); }
+                    }
+                }
+            }
+            Text {
+                text: I18n.t("Yapılandırma: ", "Config: ") + AppState.config-path;
+                font-size: 10px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if AppState.conn-state == 4: Card {
+        title: I18n.t("Profil dosyaları ve kopyalama", "Profile files and copying");
+        subtitle: I18n.t("Aktif profili dosyaya aktarın, bir dosyayı önizleyip aktif profile uygulayın ya da başka bir cihaz profiline kopyalayın. Raporlama hızı, DPI aşamaları (X/Y + renk), LOD, debounce, uyku, Motion Sync, Açı Yakalama, Ripple ve 6 tuşu kapsar. Doğrulanmamış / salt okunur alanlar asla dışa aktarılmaz veya yazılmaz.", "Export the active profile to a file, preview a file and apply it to the active profile, or copy to another device profile. Covers polling rate, DPI stages (X/Y + colour), LOD, debounce, sleep, Motion Sync, Angle Snapping, Ripple and the 6 buttons. Unconfirmed / read-only fields are never exported or written.");
+        HorizontalLayout {
+            spacing: 8px;
+            AtkInput {
+                horizontal-stretch: 1;
+                placeholder-text: I18n.t("/yol/profil.toml  (~/ açılır)", "/path/profile.toml  (~/ is expanded)");
+                text <=> AppState.profile-file-path;
+            }
+            AtkSwitch {
+                text: I18n.t("Üzerine yaz", "Overwrite");
+                checked <=> AppState.profile-overwrite;
+            }
+            AtkButton {
+                text: I18n.t("Aktif profili aktar", "Export active profile");
+                clicked => { AppState.export-profile(); }
+            }
+            AtkButton {
+                text: I18n.t("Yükle ve önizle", "Load and preview");
+                enabled: AppState.profile-file-path != "";
+                clicked => { AppState.load-profile-file(); }
+            }
+        }
+        if AppState.profile-preview-title != "": VerticalLayout {
+            spacing: 5px;
+            Text {
+                text: AppState.profile-preview-title;
+                font-size: 12px;
+                font-weight: 600;
+                color: AppState.profile-import-ready ? Tone.on-surface : Tone.warn;
+                wrap: word-wrap;
+            }
+            for line in AppState.profile-preview: Text {
+                text: line;
+                font-family: "monospace";
+                font-size: 11px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                AtkButton {
+                    text: I18n.t("Aktif profile uygula", "Apply to active profile");
+                    primary: true;
+                    enabled: AppState.profile-import-ready;
+                    clicked => { AppState.apply-loaded-profile(); }
+                }
+                AtkButton {
+                    text: I18n.t("Vazgeç", "Discard");
+                    clicked => { AppState.clear-profile-preview(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: I18n.t("Aktif profili şuraya kopyala", "Copy active profile to");
+                font-size: 12px;
+                color: Tone.on-surface;
+                vertical-alignment: center;
+            }
+            AtkCombo {
+                width: 160px;
+                model: AppState.profile-names;
+                current-index <=> AppState.copy-target;
+            }
+            AtkButton {
+                text: I18n.t("Kopyala…", "Copy…");
+                enabled: AppState.copy-target != AppState.active-profile && AppState.copy-pending < 0;
+                clicked => { AppState.copy-pending = AppState.copy-target; }
+            }
+        }
+        if AppState.copy-pending >= 0: VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: AppState.profile-names[AppState.copy-pending] + I18n.t(" profilindeki farklı ayarların üzerine yazılsın mı? Fare o profile geçer, yalnızca farklı blokları yazar (her biri doğrulanır), sonra geri döner.", " — overwrite its differing settings? The mouse switches to that profile, writes only the differing blocks (each verified), then switches back.");
+                font-size: 11px;
+                color: Tone.warn;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                AtkButton {
+                    text: I18n.t("Kopyalamayı onayla", "Confirm copy");
+                    primary: true;
+                    clicked => {
+                        AppState.copy-profile(AppState.copy-pending);
+                        AppState.copy-pending = -1;
+                    }
+                }
+                AtkButton {
+                    text: I18n.t("İptal", "Cancel");
+                    clicked => { AppState.copy-pending = -1; }
+                }
+            }
+        }
+        if AppState.profile-report.length > 0: VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: I18n.t("Son uygulama / kopyalama", "Last apply / copy");
+                font-size: 11px;
+                font-weight: 600;
+                color: Tone.on-surface;
+            }
+            for line in AppState.profile-report: Text {
+                text: line;
+                font-family: "monospace";
+                font-size: 11px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+        DryRunNote { }
+    }
+}
+
+// ------------------------------------------------------------------ Test Merkezi (evdev only, no HID traffic)
+component TestCell inherits GlassText {
+    in property <bool> head;
+    font-size: root.head ? 12px : 13px;
+    font-weight: root.head ? 600 : 700;
+    color: root.head ? Tone.muted : Tone.on-surface;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component TestRow inherits Rectangle {
+    in property <bool> head;
+    in property <bool> lit;
+    in property <bool> flagged;
+    in property <string> name;
+    in property <string> count;
+    in property <string> hold;
+    in property <string> gap;
+    in property <string> doubles;
+    height: root.head ? 20px : 34px;
+    border-radius: 8px;
+    background: root.head ? transparent : (root.lit ? Tone.primary-soft : Tone.container-high);
+    border-width: root.lit ? 1px : 0px;
+    border-color: Tone.primary;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        TestCell { head: root.head; text: root.name; horizontal-stretch: 1; min-width: 50px; }
+        TestCell { head: root.head; text: root.count; width: 48px; }
+        TestCell { head: root.head; text: root.hold; width: 68px; }
+        TestCell { head: root.head; text: root.gap; width: 68px; }
+        TestCell { head: root.head; text: root.doubles; width: 62px; color: root.head ? Tone.muted : (root.flagged ? Tone.bad : Tone.on-surface); }
+    }
+}
+
+export component TestingPage inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: 14px;
+    alignment: start;
+    property <[string]> names: [I18n.t("Sol", "Left"), I18n.t("Sağ", "Right"), I18n.t("Orta", "Middle"), I18n.t("Geri", "Back"), I18n.t("İleri", "Forward")];
+    property <[int]> durations: [5, 10, 30];
+    property <[int]> cps-durations: [1, 5, 10, 0];
+
+    PageHeader {
+        title: I18n.t("Test Merkezi", "Testing");
+        subtitle: AppState.test-state == 1 ? AppState.test-detail : I18n.t("Yalnızca Linux giriş olaylarını (evdev) okur; fareye hiçbir şey yazmaz.", "Only reads Linux input events (evdev); nothing is written to the mouse.");
+    }
+
+    if AppState.test-state == 2: Card {
+        title: I18n.t("Giriş aygıtını okuma izni yok", "No permission to read the input device");
+        GlassText {
+            text: I18n.t("Testler /dev/input/event* dosyalarını okur. Kullanıcınızı \"input\" grubuna ekleyin, oturumu kapatıp açın ve yeniden deneyin:", "The tests read /dev/input/event*. Add your user to the \"input\" group, log out and back in, then retry:");
+            font-size: 12px;
+            color: Tone.on-surface;
+            wrap: word-wrap;
+        }
+        TextInput {
+            text: "sudo usermod -aG input $USER";
+            read-only: true;
+            font-family: "monospace";
+            font-size: 12px;
+            color: Tone.primary;
+        }
+        GlassText {
+            text: I18n.t("Bu grup, programlarınızın klavye dahil tüm giriş aygıtlarını okumasına izin verir. Yalnızca fareyi açan udev kuralı README.md dosyasında.", "This group lets your programs read every input device, including the keyboard. README.md has a udev rule that opens only the mouse.");
+            font-size: 12px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            AtkButton { text: I18n.t("Yeniden dene", "Retry"); primary: true; clicked => { AppState.test-restart(); } }
+        }
+    }
+    if AppState.test-state == 3 || AppState.test-state == 4: Card {
+        title: AppState.test-state == 3 ? I18n.t("Fare bulunamadı", "No mouse found") : I18n.t("Giriş aygıtı okunamadı", "Could not read the input device");
+        GlassText {
+            text: AppState.test-state == 3 ? I18n.t("Alıcıyı ya da USB kablosunu takın, sonra yeniden deneyin.", "Plug in the receiver or the USB cable, then retry.") : AppState.test-detail;
+            font-size: 12px;
+            color: Tone.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            AtkButton { text: I18n.t("Yeniden dene", "Retry"); primary: true; clicked => { AppState.test-restart(); } }
+        }
+    }
+
+    GridLayout {
+        spacing: 14px;
+        Card {
+            row: 0;
+            col: 0;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("Tuş testi", "Button test");
+            subtitle: I18n.t("Tuşlara basın ve tekerleği çevirin. Bu sayfada yan tuşlar sayfa değiştirmez.", "Press the buttons and turn the wheel. Side buttons do not change pages here.");
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: stage.width;
+                    height: 392px;
+                    stage := MouseStage {
+                        y: 0px;
+                        callouts: true;
+                        testing: true;
+                    }
+                    // swallows the wheel so testing it does not scroll the page
+                    TouchArea {
+                        scroll-event(e) => { accept }
+                    }
+                }
+            }
+        }
+        Card {
+            row: root.narrow ? 1 : 0;
+            col: root.narrow ? 0 : 1;
+            colspan: root.narrow ? 2 : 1;
+            title: I18n.t("Sayaçlar", "Counters");
+            subtitle: I18n.t("Aralık: aynı tuşun iki basışı arasındaki süre.", "Interval: time between two presses of the same button.");
+            VerticalLayout {
+                spacing: 4px;
+                TestRow {
+                    head: true;
+                    name: I18n.t("Tuş", "Button");
+                    count: I18n.t("Tık", "Clicks");
+                    hold: I18n.t("Basılı", "Held");
+                    gap: I18n.t("Aralık", "Interval");
+                    doubles: I18n.t("Çift tık", "Doubles");
+                }
+                for b[i] in AppState.test-buttons: TestRow {
+                    name: root.names[i];
+                    count: b.count;
+                    hold: b.hold;
+                    gap: b.gap;
+                    doubles: b.doubles;
+                    lit: b.pressed;
+                    flagged: b.doubles > 0;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                GlassText {
+                    text: I18n.t("Tekerlek", "Wheel");
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Tone.on-surface;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Chip { text: "▲ " + AppState.test-wheel-up; tint: AppState.test-wheel-dir > 0 ? Tone.primary : Tone.muted; }
+                Chip { text: "▼ " + AppState.test-wheel-down; tint: AppState.test-wheel-dir < 0 ? Tone.primary : Tone.muted; }
+            }
+            GlassText {
+                text: I18n.t("İstenmeyen çift tıklama eşiği: ", "Unintended double-click threshold: ") + round(AppState.test-threshold) + " ms";
+                font-size: 12px;
+                font-weight: 600;
+                color: Tone.on-surface;
+            }
+            AtkSlider {
+                minimum: 20;
+                maximum: 200;
+                value <=> AppState.test-threshold;
+                changed(v) => { AppState.test-threshold-changed(round(v)); }
+            }
+            GlassText {
+                text: I18n.t("Bundan kısa aralıklı basışlar ve bırakmadan sonraki 20 ms içinde gelen sıçramalar \"Çift tık\" sayılır.", "Presses closer together than this, and bounces within 20 ms of a release, count as \"Doubles\".");
+                font-size: 12px;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                AtkButton { text: I18n.t("Sıfırla", "Reset"); clicked => { AppState.test-reset-buttons(); } }
+            }
+        }
+    }
+
+    Card {
+        title: I18n.t("CPS testi", "CPS test");
+        subtitle: I18n.t("Saniyedeki tıklama sayısı, evdev zaman damgalarından hesaplanır. Süreli testte sayaç ilk tıklamayla başlar.", "Clicks per second, calculated from evdev timestamps. In a timed test the clock starts with the first click.");
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Segmented {
+                width: 130px;
+                model: [root.names[0], root.names[1]];
+                current-index <=> AppState.test-cps-target-index;
+                selected(i) => { AppState.test-cps-target(i); }
+            }
+            Segmented {
+                width: 240px;
+                model: ["1 s", "5 s", "10 s", I18n.t("Serbest", "Free")];
+                current-index <=> AppState.test-cps-duration-index;
+                selected(i) => { AppState.test-cps-duration(root.cps-durations[i]); }
+            }
+            AtkButton { y: 1px; text: I18n.t("Sıfırla", "Reset"); clicked => { AppState.test-cps-reset(); } }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            Stat { horizontal-stretch: 1; label: I18n.t("Canlı", "Live"); value: AppState.test-cps-live; unit: "CPS"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("En yüksek", "Peak"); value: AppState.test-cps-peak; unit: "CPS"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("Ortalama", "Average"); value: AppState.test-cps-avg; unit: "CPS"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("Tıklama", "Clicks"); value: AppState.test-cps-clicks; }
+        }
+        GlassText {
+            text: AppState.test-cps-run == 1 ? I18n.t("Başlamak için tıklayın…", "Click to begin…") : (AppState.test-cps-run == 2 ? I18n.t("Kalan süre: ", "Time left: ") + AppState.test-cps-left + " s" : (AppState.test-cps-run == 3 ? I18n.t("Süre doldu. Yeni test için Sıfırla'ya basın.", "Time is up. Press Reset for a new test.") : I18n.t("Serbest ölçüm", "Free-running")));
+            font-size: 12px;
+            font-weight: 600;
+            color: AppState.test-cps-run == 3 ? Tone.good : (AppState.test-cps-run == 2 ? Tone.on-surface : Tone.muted);
+            overflow: elide;
+        }
+        AtkProgress { progress: AppState.test-cps-progress; }
+    }
+
+    Card {
+        title: I18n.t("Raporlama hızı testi", "Polling rate test");
+        subtitle: I18n.t("Bilgisayarın gördüğü hız: evdev olaylarının zaman damgalarından hesaplanır, farenin ayarı değildir. Fareyi hızlı ve sürekli daireler çizerek hareket ettirin; yavaş harekette değer düşük çıkar.", "Host-observed rate: calculated from evdev event timestamps, not the mouse's setting. Move the mouse in fast, continuous circles; slow movement gives lower values.");
+        HorizontalLayout {
+            spacing: 14px;
+            Stat { horizontal-stretch: 1; label: I18n.t("Canlı", "Live"); value: AppState.test-hz > 0 ? AppState.test-hz : "—"; unit: "Hz"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("Ortalama", "Average"); value: AppState.test-avg > 0 ? AppState.test-avg : "—"; unit: "Hz"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("En düşük", "Min"); value: AppState.test-min > 0 ? AppState.test-min : "—"; unit: "Hz"; }
+            Stat { horizontal-stretch: 1; label: I18n.t("En yüksek", "Max"); value: AppState.test-max > 0 ? AppState.test-max : "—"; unit: "Hz"; }
+        }
+        Rectangle {
+            height: 110px;
+            border-radius: 8px;
+            background: Tone.container-high;
+            clip: true;
+            property <length> slot-w: (self.width - 16px) / max(1, AppState.test-history.length);
+            for hz[i] in AppState.test-history: Rectangle {
+                x: 8px + i * parent.slot-w;
+                width: max(1px, parent.slot-w - 2px);
+                height: (parent.height - 24px) * min(1.0, hz / AppState.test-scale);
+                y: parent.height - 4px - self.height;
+                border-radius: 2px;
+                background: Tone.primary;
+            }
+            GlassText {
+                x: 8px;
+                y: 3px;
+                text: AppState.test-scale + " Hz";
+                font-size: 11px;
+                font-weight: 600;
+                color: Tone.muted;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Segmented {
+                width: 210px;
+                model: ["5 s", "10 s", "30 s"];
+                current-index <=> AppState.test-duration-index;
+                enabled: AppState.test-run != 1 && AppState.test-run != 2;
+            }
+            AtkButton {
+                y: 1px;
+                text: I18n.t("Başlat", "Start");
+                primary: true;
+                enabled: AppState.test-state == 1 && AppState.test-run != 1 && AppState.test-run != 2;
+                clicked => { AppState.test-start-rate(root.durations[AppState.test-duration-index]); }
+            }
+            AtkButton { y: 1px; text: I18n.t("Sıfırla", "Reset"); clicked => { AppState.test-reset-rate(); } }
+            GlassText {
+                horizontal-stretch: 1;
+                text: AppState.test-run == 1 ? I18n.t("Başlamak için fareyi hareket ettirin…", "Move the mouse to begin…") : (AppState.test-run == 2 ? I18n.t("Ölçülüyor…", "Measuring…") : (AppState.test-run == 3 ? I18n.t("Test bitti.", "Test finished.") : I18n.t("Serbest ölçüm", "Free-running")));
+                font-size: 12px;
+                font-weight: 600;
+                color: AppState.test-run == 3 ? Tone.good : Tone.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        AtkProgress { progress: AppState.test-progress; }
+    }
+}

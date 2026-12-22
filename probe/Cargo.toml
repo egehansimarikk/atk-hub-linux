@@ -1,0 +1,9 @@
+[package]
+name = "atk-hub-probe"
+description = "Read-only Linux hidraw probe for the VXE R1 SE+ 1K dongle (373B:1085), COMPX protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atk-hub-core = { path = "../core" }

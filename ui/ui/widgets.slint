@@ -1,0 +1,832 @@
+import { Palette } from "std-widgets.slint";
+import { AppState, I18n, LinkKind } from "state.slint";
+
+// Window size, mirrored by AppWindow so every glass surface can draw its own
+// window-aligned slice of the blurred wallpaper (a stand-in for backdrop-filter).
+export global Backdrop {
+    in-out property <length> w: 1180px;
+    in-out property <length> h: 780px;
+}
+
+// ATK HUB 3.0-style palette. With a wallpaper the surfaces are crisp frosted glass over the SHARP
+// wallpaper (no blur): dark = ~20 % (cards) / 24 % (sidebar, titlebar) / 26 % (flyouts) rgba(22,24,30) tint with
+// an 18 % white hairline; light = 60 / 66 / 68 % frosted white with a subtle dark hairline and dark text.
+// Before a wallpaper is set surfaces are near-opaque.
+export global Tone {
+    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    out property <bool> glass-on: AppState.bg-visible;
+    out property <color> surface: dark ? #0A0B0E : #F3F4F7;
+    out property <color> container: glass-on ? (dark ? #16181E33 : #FFFFFF99) : (dark ? #15181EF2 : #FFFFFF);        // cards
+    out property <color> glass-strong: glass-on ? (dark ? #16181E3D : #FFFFFFA8) : (dark ? #12141AF5 : #FFFFFF);     // sidebar, titlebar, drawers
+    out property <color> container-high: dark ? #FFFFFF14 : (glass-on ? #1418200F : #ECEEF3);   // inset rows, hover
+    out property <color> glass-pop: glass-on ? (dark ? #16181E42 : #FFFFFFAD) : (dark ? #15181FF5 : #FFFFFFF2);        // floating flyouts
+    out property <color> field: dark ? #00000055 : (glass-on ? #FFFFFF80 : #F3F4F7);            // text inputs, header well
+    out property <color> popup: dark ? #15181F : #FFFFFF;              // opaque: menus stay readable
+    out property <color> border: dark ? #FFFFFF2E : (glass-on ? #14182029 : #DEE1E8);           // 18 % white / subtle dark hairline
+    out property <color> track: dark ? #FFFFFF2E : #CDD3DD;
+    out property <color> on-surface: dark ? #FAFBFD : #141820;
+    out property <color> muted: dark ? #E6EBF4 : #3B4759;               // secondary text: crisp, never low-alpha
+    // Thin dark outline behind light text on glass: keeps it readable over bright wallpaper areas
+    // without darkening the surfaces. Off in the light theme and without a wallpaper.
+    out property <color> halo: dark && glass-on ? #0A0B0E8C : transparent;
+    out property <length> halo-width: dark && glass-on ? 1px : 0px;
+    // Backing behind page headers, which sit directly on the wallpaper: always on in the light theme, in the
+    // dark theme only over a bright image (the halo alone is not enough there). Off without a wallpaper.
+    out property <color> text-backing: !glass-on ? transparent : (!dark ? #FFFFFFCC : (AppState.bg-bright-top ? #16181ECC : transparent));
+    out property <color> primary: dark ? #4CC9F0 : #0B7FB0;            // ice-blue accent (selection)
+    out property <color> on-primary: dark ? #04141C : #FFFFFF;
+    out property <color> pill: dark ? #FFFFFF : #141820;               // active segmented pill / toggle / primary button
+    out property <color> on-pill: dark ? #12141A : #FFFFFF;
+    out property <color> primary-soft: primary.transparentize(0.86);
+    out property <color> outline: border;
+    out property <color> good: dark ? #34D399 : #0F9D6B;
+    out property <color> warn: dark ? #F5A524 : #B7791F;
+    out property <color> bad: dark ? #F87171 : #D64545;
+}
+
+// Text that sits on a glass surface or directly on the wallpaper (see Tone.halo).
+export component GlassText inherits Text {
+    in property <bool> outlined: true;   // false: dark text on a white pill
+    font-weight: 500;
+    stroke: root.outlined ? Tone.halo : transparent;
+    stroke-width: root.outlined ? Tone.halo-width : 0px;
+    stroke-style: outside;
+}
+
+// Frosted surface: window-aligned sharp wallpaper slice + dark tint + hairline. Put it as the first child.
+export component GlassFill inherits Rectangle {
+    in property <color> tint: Tone.container;
+    in property <length> radius: 12px;
+    border-radius: root.radius;
+    clip: true;
+    if Tone.glass-on: Image {
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Backdrop.w;
+        height: Backdrop.h;
+        source: AppState.bg-sharp;   // crisp: no pre-blurred copy
+        image-fit: cover;
+    }
+    Rectangle { background: root.tint; }
+    Rectangle {
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Tone.border;
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <LayoutAlignment> content-alignment: start;
+    border-radius: 12px;
+    GlassFill { }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        alignment: root.content-alignment;
+        if root.title != "": VerticalLayout {
+            spacing: 2px;
+            GlassText {
+                text: root.title;
+                font-size: 14px;
+                font-weight: 700;
+                color: Tone.on-surface;
+                wrap: word-wrap;
+            }
+            if root.subtitle != "": GlassText {
+                text: root.subtitle;
+                font-size: 12px;
+                font-weight: 500;
+                color: Tone.muted;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Tone.primary;
+    height: 22px;
+    border-radius: 11px;
+    background: root.tint.transparentize(0.86);
+    border-width: 1px;
+    border-color: root.tint.transparentize(0.65);
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        GlassText {
+            text: root.text;
+            font-size: 11px;
+            font-weight: 600;
+            color: root.tint;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Monochrome connection icons; every user tints them with `colorize`.
+export global LinkIcons {
+    out property <image> wireless: @image-url("../assets/link-wireless.svg");
+    out property <image> wired: @image-url("../assets/link-wired.svg");
+}
+
+// "Kablosuz / Wireless" or "Kablolu / Wired" pill; takes no space while the link is unknown.
+export component LinkBadge inherits Rectangle {
+    in property <LinkKind> kind: AppState.link-kind;
+    in property <color> tint: Tone.muted;
+    property <image> icon: root.kind == LinkKind.wired ? LinkIcons.wired : LinkIcons.wireless;
+    visible: root.kind != LinkKind.unknown;
+    width: root.visible ? row.preferred-width : 0px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.tint.transparentize(0.86);
+    border-width: 1px;
+    border-color: root.tint.transparentize(0.65);
+    row := HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 4px;
+        Image {
+            source: root.icon;
+            width: 16px;
+            colorize: root.tint;
+            image-fit: contain;
+        }
+        GlassText {
+            text: root.kind == LinkKind.wired ? I18n.t("Kablolu", "Wired") : I18n.t("Kablosuz", "Wireless");
+            font-size: 11px;
+            font-weight: 600;
+            color: root.tint;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Dot inherits Rectangle {
+    in property <color> fill;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    background: root.fill;
+    border-width: 1px;
+    border-color: Tone.border;
+}
+
+export component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    spacing: 2px;
+    GlassText {
+        text: root.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: Tone.muted;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        GlassText {
+            text: root.value;
+            font-size: 26px;
+            font-weight: 700;
+            color: Tone.on-surface;
+        }
+        if root.unit != "": GlassText {
+            text: root.unit;
+            font-size: 12px;
+            font-weight: 600;
+            color: Tone.muted;
+            vertical-alignment: bottom;
+        }
+    }
+}
+
+export component KeyValue inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> value;
+    spacing: 12px;
+    GlassText {
+        text: root.key;
+        font-size: 12px;
+        color: Tone.muted;
+        min-width: 120px;
+        max-width: 160px;
+        wrap: word-wrap;
+    }
+    GlassText {
+        text: root.value;
+        font-size: 12px;
+        color: Tone.on-surface;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+    }
+}
+
+// ---------------------------------------------------------------- controls
+
+export component AtkButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: 64px;
+    height: 32px;
+    border-radius: 16px;
+    background: !root.enabled ? Tone.container-high.transparentize(0.4)
+        : root.primary ? (ta.has-hover ? Tone.pill.transparentize(0.12) : Tone.pill)
+        : (ta.has-hover ? Tone.border : Tone.container-high);
+    border-width: root.primary ? 0px : 1px;
+    border-color: ta.has-hover && root.enabled ? Tone.primary.transparentize(0.45) : Tone.border;
+    transform-scale: ta.pressed && root.enabled ? 0.97 : 1.0;
+    animate background { duration: 160ms; easing: ease-out; }
+    animate border-color { duration: 160ms; easing: ease-out; }
+    animate transform-scale { duration: 120ms; easing: ease-out; }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        GlassText {
+            text: root.text;
+            outlined: !root.primary;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: !root.enabled ? Tone.muted.transparentize(0.4) : (root.primary ? Tone.on-pill : Tone.on-surface);
+        }
+    }
+}
+
+// Copies the Markdown device report (sysfs metadata only, never opens /dev/hidraw*) to the clipboard.
+export component CopyReportButton inherits Rectangle {
+    property <bool> copied: false;
+    width: 130px;
+    height: 32px;
+    // off-screen carrier: TextInput.copy() is how Slint reaches the clipboard
+    Rectangle {
+        width: 0px;
+        height: 0px;
+        clip: true;
+        carrier := TextInput {
+            read-only: true;
+            single-line: false;
+        }
+    }
+    btn := AtkButton {
+        width: 100%;
+        text: root.copied ? I18n.t("✓ Kopyalandı", "✓ Copied") : I18n.t("Rapor Kopyala", "Copy Report");
+        clicked => {
+            carrier.text = AppState.device-report();
+            carrier.select-all();
+            carrier.copy();
+            root.copied = true;
+            reset.running = false;
+            reset.running = true;
+        }
+    }
+    // one-shot, UI only: puts the label back
+    reset := Timer {
+        interval: 2500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.copied = false;
+        }
+    }
+}
+
+export component AtkSwitch inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: 24px;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 34px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.checked ? Tone.pill : Tone.track;
+            animate background { duration: 200ms; easing: ease-in-out; }
+            Rectangle {
+                y: 2px;
+                x: root.checked ? 18px : 2px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: root.checked ? Tone.on-pill : Tone.muted;
+                animate x { duration: 200ms; easing: ease-in-out; }
+                animate background { duration: 200ms; easing: ease-in-out; }
+            }
+        }
+        if root.text != "": GlassText {
+            text: root.text;
+            font-size: 12px;
+            color: Tone.on-surface;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+export component AtkSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in-out property <float> value;
+    in property <bool> enabled: true;
+    callback changed(float);
+    callback released(float);
+    min-width: 80px;
+    height: 22px;
+    property <float> span: max(root.maximum - root.minimum, 0.0001);
+    property <float> frac: max(0, min(1, (root.value - root.minimum) / span));
+    // track
+    Rectangle {
+        y: (parent.height - 3px) / 2;
+        height: 3px;
+        border-radius: 2px;
+        background: Tone.track;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.frac;
+            border-radius: 2px;
+            background: Tone.pill;
+        }
+    }
+    // thumb
+    Rectangle {
+        x: (root.width - self.width) * root.frac;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Tone.pill;
+        border-width: 0px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        function set-from-x() {
+            root.value = root.minimum + max(0, min(1, (ta.mouse-x - 8px) / max(root.width - 16px, 1px))) * root.span;
+            root.changed(root.value);
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left {
+                if e.kind == PointerEventKind.down {
+                    self.set-from-x();
+                } else if e.kind == PointerEventKind.up {
+                    root.released(root.value);
+                }
+            }
+        }
+        moved => {
+            if self.pressed {
+                self.set-from-x();
+            }
+        }
+    }
+}
+
+export component AtkProgress inherits Rectangle {
+    in property <float> progress;
+    height: 6px;
+    border-radius: 3px;
+    background: Tone.track;
+    Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, root.progress));
+        border-radius: 3px;
+        background: Tone.pill;
+        // fills when data loads or refreshes (a UI state change, never a device poll)
+        animate width { duration: 260ms; easing: ease-out; }
+    }
+}
+
+export component AtkInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <length> font-size: 12px;
+    callback edited(string);
+    callback accepted(string);
+    min-width: 80px;
+    height: 32px;
+    border-radius: 8px;
+    background: Tone.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Tone.primary : Tone.border;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            clip: true;
+            horizontal-stretch: 1;
+            // Without these the box inherits the text width as its minimum: a long path then grows it past the
+            // field and clips nothing. 1px, not 0: a fully clipped TextInput cannot take focus.
+            min-width: 1px;
+            preferred-width: 1px;
+            input := TextInput {
+                // scroll with the cursor when the text is wider than the field (same scheme as Slint's LineEdit)
+                property <length> scroll-x;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll-x));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: parent.height;
+                cursor-position-changed(pos) => {
+                    if pos.x + self.scroll-x < 0px {
+                        self.scroll-x = -pos.x;
+                    } else if pos.x + self.scroll-x > parent.width - self.text-cursor-width {
+                        self.scroll-x = parent.width - pos.x - self.text-cursor-width;
+                    }
+                }
+                text <=> root.text;
+                font-size: root.font-size;
+                color: Tone.on-surface;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Tone.primary.transparentize(0.6);
+                selection-foreground-color: Tone.on-surface;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            if root.text == "": Text {
+                width: parent.width;
+                text: root.placeholder-text;
+                font-size: root.font-size;
+                color: Tone.muted.transparentize(0.3);
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Compact numeric box: Enter / focus-out commits; follows `value` when it changes (e.g. from a slider).
+export component NumBox inherits Rectangle {
+    in property <int> value;
+    callback committed(int);
+    width: 64px;
+    height: 28px;
+    border-radius: 8px;
+    background: Tone.field;
+    border-width: 1px;
+    border-color: nb-input.has-focus ? Tone.pill : Tone.border;
+    changed value => { nb-input.text = "" + root.value; }
+    nb-input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: "" + root.value;
+        font-size: 12px;
+        color: Tone.on-surface;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        single-line: true;
+        input-type: InputType.number;
+        selection-background-color: Tone.primary.transparentize(0.6);
+        accepted => {
+            root.committed(self.text.to-float());
+            self.text = "" + root.value;
+        }
+        changed has-focus => {
+            if !self.has-focus {
+                self.text = "" + root.value;
+            }
+        }
+    }
+}
+
+export component AtkCombo inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: -1;
+    in property <bool> enabled: true;
+    callback selected(string);
+    min-width: 100px;
+    height: 32px;
+    border-radius: 8px;
+    background: Tone.container-high;
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? Tone.primary.transparentize(0.5) : Tone.border;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "—";
+            font-size: 12px;
+            color: root.enabled ? Tone.on-surface : Tone.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: "▾";
+            font-size: 11px;
+            color: Tone.muted;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        Rectangle {
+            background: Tone.popup;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Tone.border;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for item[i] in root.model: Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: i == root.current-index ? Tone.primary-soft : (item-ta.has-hover ? Tone.container-high : transparent);
+                    Text {
+                        x: 10px;
+                        text: item;
+                        font-size: 12px;
+                        color: i == root.current-index ? Tone.primary : Tone.on-surface;
+                        vertical-alignment: center;
+                    }
+                    item-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.current-index = i;
+                            root.selected(item);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ATK HUB 3.0 segmented control: a white pill slides to the active choice.
+export component Segmented inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: -1;
+    in property <bool> enabled: true;
+    callback selected(int);
+    height: 34px;
+    min-width: 60px;
+    border-radius: 17px;
+    background: Tone.container-high;
+    border-width: 1px;
+    border-color: Tone.border;
+    property <int> n: max(1, root.model.length);
+    property <length> item-w: (root.width - 6px - 2px * (root.n - 1)) / root.n;
+    // sliding active pill
+    Rectangle {
+        x: 3px + max(0, root.current-index) * (root.item-w + 2px);
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        border-radius: 14px;
+        background: Tone.pill;
+        opacity: root.current-index >= 0 ? 1.0 : 0.0;
+        animate x { duration: 200ms; easing: ease-in-out; }
+        animate opacity { duration: 160ms; easing: ease-out; }
+    }
+    for item[i] in root.model: Rectangle {
+        x: 3px + i * (root.item-w + 2px);
+        y: 3px;
+        width: root.item-w;
+        height: parent.height - 6px;
+        border-radius: 14px;
+        background: i != root.current-index && seg-ta.has-hover && root.enabled ? Tone.track : transparent;
+        animate background { duration: 160ms; easing: ease-out; }
+        GlassText {
+            text: item;
+            outlined: i != root.current-index;
+            font-size: 12px;
+            font-weight: i == root.current-index ? 700 : 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: i == root.current-index ? Tone.on-pill : (root.enabled ? Tone.on-surface : Tone.muted);
+            overflow: elide;
+            animate color { duration: 200ms; easing: ease-in-out; }
+        }
+        seg-ta := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                root.current-index = i;
+                root.selected(i);
+            }
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> compact;
+    // true for the main page list: the highlight pill + accent bar are drawn once by the
+    // parent and slide between rows, so this row only paints hover
+    in property <bool> sliding: false;
+    callback clicked();
+    height: 38px;
+    border-radius: 8px;
+    background: root.selected && !root.sliding ? Tone.primary-soft : (ta.has-hover ? Tone.container-high : transparent);
+    animate background { duration: 160ms; easing: ease-out; }
+    // active marker (standalone rows only)
+    Rectangle {
+        x: 0;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 2px;
+        background: Tone.primary;
+        opacity: root.selected && !root.sliding ? 1.0 : 0.0;
+        animate opacity { duration: 160ms; easing: ease-out; }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: root.compact ? 0px : 14px;
+        alignment: root.compact ? center : start;
+        spacing: 10px;
+        Rectangle {
+            width: 16px;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                colorize: root.selected ? Tone.primary : (ta.has-hover ? Tone.on-surface : Tone.muted);
+                animate colorize { duration: 200ms; easing: ease-in-out; }
+            }
+        }
+        if !root.compact: GlassText {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 600;
+            color: root.selected ? Tone.on-surface : Tone.muted;
+            vertical-alignment: center;
+            animate color { duration: 200ms; easing: ease-in-out; }
+        }
+    }
+}
+
+// Page entrance: fade in + rise ~12 px. Wrap each page in its own `if` branch so it is created
+// (and therefore animates) on every page switch. Purely a UI-state animation.
+export component PageIn inherits Rectangle {
+    property <float> t: 0.0;
+    opacity: root.t;
+    animate t { duration: 220ms; easing: ease-out; }
+    init => { root.t = 1.0; }
+    VerticalLayout {
+        padding-top: (1.0 - root.t) * 12px;
+        @children
+    }
+}
+
+// Status toast: slides down + fades in when `shown`, reverses when hidden.
+export component Toast inherits Rectangle {
+    in property <bool> shown;
+    in property <string> text;
+    in property <color> tint: Tone.primary;
+    in property <image> icon;
+    out property <float> t: root.shown ? 1.0 : 0.0;
+    animate t { duration: 220ms; easing: ease-in-out; }
+    opacity: root.t;
+    visible: root.t > 0.01;
+    height: 38px;
+    border-radius: 19px;
+    background: Tone.popup;
+    border-width: 1px;
+    border-color: root.tint.transparentize(0.5);
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 8px;
+        Rectangle {
+            width: 16px;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                colorize: root.tint;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: Tone.on-surface;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// OSD card for desktops without layer-shell and without a notification service: bottom right of the window, takes no input.
+export component OsdCard inherits Rectangle {
+    in property <bool> shown;
+    in property <int> kind;       // AppState.osd-kind
+    in property <string> title;
+    in property <string> body;
+    out property <float> t: root.shown ? 1.0 : 0.0;
+    animate t { duration: 220ms; easing: ease-in-out; }
+    opacity: root.t;
+    visible: root.t > 0.01;
+    height: 64px;
+    border-radius: 14px;
+    background: Tone.popup;
+    border-width: 1px;
+    border-color: Tone.border;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        Image {
+            width: 40px;
+            height: 40px;
+            source: root.kind == 0 ? @image-url("../../osd/assets/osd-battery.svg")
+                : (root.kind == 1 ? @image-url("../../osd/assets/osd-dpi.svg")
+                : (root.kind == 2 ? @image-url("../../osd/assets/osd-profile.svg") : @image-url("../../osd/assets/osd-auto.svg")));
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-size: 15px;
+                font-weight: 700;
+                color: Tone.on-surface;
+                overflow: elide;
+            }
+            Text {
+                text: root.body;
+                font-size: 12px;
+                font-weight: 500;
+                color: Tone.muted;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Friendly full-page message (no dongle, permission problem, mouse asleep).
+export component EmptyState inherits Card {
+    in property <string> headline;
+    in property <string> body;
+    in property <string> action: I18n.t("Yeniden dene", "Retry");
+    callback act();
+    VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        padding: 20px;
+        GlassText {
+            text: root.headline;
+            font-size: 20px;
+            font-weight: 700;
+            color: Tone.on-surface;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        GlassText {
+            text: root.body;
+            font-size: 13px;
+            color: Tone.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            AtkButton {
+                text: root.action;
+                primary: true;
+                clicked => { root.act(); }
+            }
+        }
+    }
+}
