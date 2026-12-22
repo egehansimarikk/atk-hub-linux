@@ -389,3 +389,5 @@ Protocol findings come from static analysis of ATK HUB 3.2.37 and from tests on 
 
 ATK Hub Linux is free software, licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`).
 See [LICENSE](LICENSE) for the full text.
+
+> Note: The GPL-3.0-or-later license applies only to the source code of this repository. Product images (`ui/assets/mouse-*.png`) and ATK/VXE brand names belong to their respective rights holders.

@@ -390,3 +390,5 @@ Protokol bulguları ATK HUB 3.2.37'nin statik incelemesine ve gerçek bir R1 SE+
 
 ATK Hub Linux özgür yazılımdır ve **GNU Genel Kamu Lisansı v3.0 veya sonrası** (GNU GPL v3.0, `GPL-3.0-or-later`) ile lisanslanmıştır.
 Tam metin için [LICENSE](LICENSE) dosyasına bakın.
+
+> Not: GPL-3.0-or-later lisansı yalnızca bu deponun kaynak kodunu kapsar. Ürün görselleri (`ui/assets/mouse-*.png`) ve ATK/VXE marka adları ilgili hak sahiplerine aittir.
