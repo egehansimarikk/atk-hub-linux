@@ -36,6 +36,9 @@ export component AppWindow inherits Window {
     min-height: 560px;
     background: Tone.surface;
     no-frame: true;
+    // Frameless edge / corner resize. Handled by Slint's winit backend before the press reaches any element, so no
+    // TouchArea is left holding the pointer grab when the compositor swallows the button release.
+    resize-border-width: AppState.win-maximized ? 0px : 5px;
 
     in-out property <int> page: 7;   // 7 = Ana Sayfa
     property <bool> compact: self.width < 900px;
@@ -1030,18 +1033,19 @@ export component AppWindow inherits Window {
             tint: Tone.glass-strong;
             radius: 0px;
         }
-        // drag to move; double-click (detected in Rust, see win-drag) toggles maximize. Sits behind the buttons
-        TouchArea {
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    AppState.win-drag();
-                }
+        // Left-drag past a small threshold moves the window, double-click toggles maximize. Sits behind the buttons.
+        // Do not start the move from a TouchArea callback: on Wayland the compositor swallows the button release, the
+        // TouchArea keeps Slint's pointer grab, and every later click in the window lands here. WindowMoveArea cancels
+        // the TouchArea's grab before it starts the move.
+        WindowMoveArea {
+            TouchArea {
+                double-clicked => { AppState.win-toggle-maximize(); }
             }
         }
         HorizontalLayout {
             padding-left: 12px;
             spacing: 8px;
-            // ATK HUB-style pills: each owns a TouchArea above the drag area, so clicks never start drag_window().
+            // ATK HUB-style pills: each owns a TouchArea above the drag area, so pressing one never starts a window move.
             // Mouse Back / Forward side buttons are handled in Rust (NavHistory) and need no on-screen arrows.
             VerticalLayout {
                 alignment: center;
@@ -1173,29 +1177,6 @@ export component AppWindow inherits Window {
             WinBtn { kind: 0; clicked => { AppState.win-minimize(); } }
             WinBtn { kind: AppState.win-maximized ? 2 : 1; clicked => { AppState.win-toggle-maximize(); } }
             WinBtn { kind: 3; clicked => { AppState.win-close(); } }
-        }
-    }
-
-    // ---- edge / corner resize handles (frameless windows have no border to grab) ----
-    if !AppState.win-maximized: Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        for h[i] in [
-            { x: 6px, y: 0px, w: root.width - 12px, ht: 4px, d: 0, c: 0 },
-            { x: 6px, y: root.height - 4px, w: root.width - 12px, ht: 4px, d: 1, c: 0 },
-            { x: 0px, y: 6px, w: 4px, ht: root.height - 12px, d: 2, c: 1 },
-            { x: root.width - 4px, y: 6px, w: 4px, ht: root.height - 12px, d: 3, c: 1 },
-            { x: 0px, y: 0px, w: 6px, ht: 6px, d: 4, c: 2 },
-            { x: root.width - 6px, y: 0px, w: 6px, ht: 6px, d: 5, c: 3 },
-            { x: 0px, y: root.height - 6px, w: 6px, ht: 6px, d: 6, c: 3 },
-            { x: root.width - 6px, y: root.height - 6px, w: 6px, ht: 6px, d: 7, c: 2 },
-        ]: TouchArea {
-            x: h.x; y: h.y; width: h.w; height: h.ht;
-            mouse-cursor: h.c == 0 ? MouseCursor.ns-resize : (h.c == 1 ? MouseCursor.ew-resize : (h.c == 2 ? MouseCursor.nwse-resize : MouseCursor.nesw-resize));
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    AppState.win-resize(h.d);
-                }
-            }
         }
     }
 

@@ -1970,47 +1970,7 @@ fn main() -> Result<(), slint::PlatformError> {
             EventResult::Propagate
         }
     });
-    // ---- frameless window controls (winit 0.30 behind Slint's winit backend; compositor does move/resize) ----
-    // Wayland: once drag_window() starts, the compositor owns the pointer and the button-up / second click
-    // never reaches Slint, so a press within the double-click window toggles maximize instead of dragging.
-    let last_bar_press: Rc<std::cell::Cell<Option<Instant>>> = Rc::new(std::cell::Cell::new(None));
-    st.on_win_drag({
-        let weak = ui.as_weak();
-        let last = last_bar_press.clone();
-        move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let now = Instant::now();
-            if last.replace(Some(now)).is_some_and(|t| now.duration_since(t) < Duration::from_millis(400)) {
-                last.set(None);
-                ui.global::<AppState>().invoke_win_toggle_maximize();
-                return;
-            }
-            ui.window().with_winit_window(|w| {
-                let _ = w.drag_window();
-            });
-        }
-    });
-    st.on_win_resize({
-        let weak = ui.as_weak();
-        move |dir| {
-            use winit::window::ResizeDirection as D;
-            let d = match dir {
-                0 => D::North,
-                1 => D::South,
-                2 => D::West,
-                3 => D::East,
-                4 => D::NorthWest,
-                5 => D::NorthEast,
-                6 => D::SouthWest,
-                _ => D::SouthEast,
-            };
-            if let Some(ui) = weak.upgrade() {
-                ui.window().with_winit_window(|w| {
-                    let _ = w.drag_resize_window(d);
-                });
-            }
-        }
-    });
+    // ---- frameless window controls (move / resize live in app.slint: WindowMoveArea, resize-border-width) ----
     st.on_win_minimize({
         let weak = ui.as_weak();
         let tester = tester.clone();

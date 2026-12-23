@@ -307,8 +307,6 @@ export global AppState {
     // ---- callbacks (Rust) ----
     callback refresh();
     in-out property <bool> win-maximized: false;
-    callback win-drag();                  // frameless window: start a compositor move
-    callback win-resize(int);             // start a compositor resize; 0 N, 1 S, 2 W, 3 E, 4 NW, 5 NE, 6 SW, 7 SE
     callback win-minimize();
     callback win-toggle-maximize();
     callback win-close();                 // same path as a close request (honours "Tepsiye küçült")
