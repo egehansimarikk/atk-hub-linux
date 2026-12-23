@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish, e.g. v0.1.0. Empty: test build only, nothing is published."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NFPM_VERSION: "2.49.2"
+  NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Build and publish (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [[ -z "$tag" && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          # Same shape the in-app updater can parse
+          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$tag' is not vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-PRERELEASE"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=${tag:+refs/tags/$tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.tag.outputs.ref }}
+          persist-credentials: false
+
+      # Tags older than this workflow (v0.1.0) have no packaging/ directory,
+      # so it always comes from the commit the workflow itself runs from.
+      - name: Check out packaging config
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tooling
+          sparse-checkout: packaging
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          # Fontconfig is the only system library linked at build time;
+          # Wayland, X11, xkbcommon and EGL are loaded at runtime.
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libfontconfig-dev rpm desktop-file-utils
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Determine version
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          app="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "atk-hub-linux") | .version')"
+          version="${TAG#v}"
+          version="${version:-$app}"
+          # The app compares its built-in version with the release tag. If they differ,
+          # it would offer the same update again after every install.
+          if [[ "$version" != "$app" && "${version%%-*}" != "$app" ]]; then
+            echo "::error::Tag $TAG does not match the version in Cargo.toml ($app)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage files and build the tarball
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist/stage dist/release
+          strip -o dist/stage/atk-hub-linux target/release/atk-hub-linux
+
+          # The repository's .desktop file starts ~/.local/bin/atk-hub-linux, which suits the
+          # tarball (per-user install). The packages install to /usr/bin.
+          sed 's|^Exec=.*|Exec=/usr/bin/atk-hub-linux|' ui/assets/atk-hub-linux.desktop > dist/stage/atk-hub-linux.desktop
+          grep -qx 'Exec=/usr/bin/atk-hub-linux' dist/stage/atk-hub-linux.desktop
+          desktop-file-validate dist/stage/atk-hub-linux.desktop
+
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          root="atk-hub-linux-${VERSION}-x86_64"
+          install -Dm755 dist/stage/atk-hub-linux "dist/$root/atk-hub-linux"
+          install -m644 ui/assets/atk-hub-linux.desktop ui/assets/atk-hub-linux.svg LICENSE README.md "dist/$root/"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
+            -czf "dist/release/$root.tar.gz" "$root"
+
+      - name: Install nFPM
+        run: |
+          file="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$file"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nfpm"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/nfpm" nfpm
+          echo "$RUNNER_TEMP/nfpm" >> "$GITHUB_PATH"
+
+      - name: Build .deb and .rpm
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          GLIBC_MIN="$(readelf -V dist/stage/atk-hub-linux | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -n1)"
+          export GLIBC_MIN
+          echo "Needs glibc $GLIBC_MIN or newer"
+          [[ "$GLIBC_MIN" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          config=.release-tooling/packaging/nfpm.yaml
+          # Explicit names: GitHub rewrites "~" (nFPM's pre-release separator) in asset names,
+          # which would no longer match SHA256SUMS.txt.
+          nfpm package -f "$config" -p deb -t "dist/release/atk-hub-linux_${VERSION}_amd64.deb"
+          nfpm package -f "$config" -p rpm -t "dist/release/atk-hub-linux-${VERSION}-1.x86_64.rpm"
+
+      - name: Check packages
+        run: |
+          cd dist/release
+          dpkg-deb --info ./*.deb
+          dpkg-deb --contents ./*.deb
+          # Fails if a dependency name does not exist on this Ubuntu release
+          sudo apt-get install --simulate "$PWD"/*.deb
+          rpm -qip ./*.rpm
+          rpm -qlvp ./*.rpm
+          rpm -qp --requires --recommends ./*.rpm
+          tar -tzvf ./*.tar.gz
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist/release
+          # Bare file names: the in-app updater looks its download up by name
+          sha256sum -- *.tar.gz *.deb *.rpm > SHA256SUMS.txt
+          [[ "$(wc -l < SHA256SUMS.txt)" -eq 3 ]]
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload test build
+        if: steps.tag.outputs.tag == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: atk-hub-linux-${{ steps.version.outputs.version }}-test
+          path: dist/release/*
+          if-no-files-found: error
+
+      # An existing release keeps its title and notes because name and body are not set.
+      # "prerelease" is only set for tags with "-"; otherwise the existing setting stays.
+      - name: Publish to GitHub Release
+        if: steps.tag.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          prerelease: ${{ contains(steps.tag.outputs.tag, '-') && 'true' || '' }}
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/release/*.tar.gz
+            dist/release/*.deb
+            dist/release/*.rpm
+            dist/release/SHA256SUMS.txt

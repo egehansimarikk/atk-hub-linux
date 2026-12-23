@@ -1,0 +1,98 @@
+# nFPM config for the .deb and .rpm packages, used by .github/workflows/release.yml.
+#
+# Paths are relative to the repository root. The workflow prepares dist/stage/ and sets:
+#   VERSION    release version without the leading "v"
+#   GLIBC_MIN  newest glibc symbol version the binary needs, e.g. 2.39
+#
+# There is no udev rule here because the repository does not contain one as a file;
+# users create it as described in README.md, "Permissions (udev)".
+name: atk-hub-linux
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: utils
+priority: optional
+maintainer: egehansimarikk <egehansimarikk@users.noreply.github.com>
+homepage: https://github.com/egehansimarikk/atk-hub-linux
+license: GPL-3.0-or-later
+description: |-
+  Unofficial Linux control panel for the VXE Dragonfly R1 SE+ mouse
+  Reads the mouse over hidraw and shows battery, DPI, polling rate, buttons and
+  onboard profiles. Read-only unless started with --enable-writes.
+  Not affiliated with or endorsed by ATK or VXE.
+
+contents:
+  - src: dist/stage/atk-hub-linux
+    dst: /usr/bin/atk-hub-linux
+    file_info:
+      mode: 0755
+  - src: dist/stage/atk-hub-linux.desktop
+    dst: /usr/share/applications/atk-hub-linux.desktop
+    file_info:
+      mode: 0644
+  - src: ui/assets/atk-hub-linux.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/atk-hub-linux.svg
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/atk-hub-linux/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/atk-hub-linux/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/atk-hub-linux/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+
+# depends:    linked libraries (readelf NEEDED) plus the Wayland libraries winit loads at runtime.
+# recommends: OpenGL and X11 libraries, also loaded at runtime, and the tools the in-app updater runs.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${GLIBC_MIN})
+      - libgcc-s1
+      - libfontconfig1
+      - libxkbcommon0
+      - libwayland-client0
+    recommends:
+      - libwayland-egl1
+      - libegl1
+      - libgl1
+      - libx11-6
+      - libx11-xcb1
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxrender1
+      - libxkbcommon-x11-0
+      - curl
+      - pkexec
+  rpm:
+    # Library names instead of package names, so they resolve on Fedora and openSUSE alike.
+    depends:
+      - libc.so.6(GLIBC_${GLIBC_MIN})(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libfontconfig.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+    recommends:
+      - libwayland-egl.so.1()(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrender.so.1()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - /usr/bin/curl
+      - /usr/bin/pkexec
