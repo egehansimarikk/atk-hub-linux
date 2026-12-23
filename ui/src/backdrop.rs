@@ -359,7 +359,10 @@ mod tests {
         assert!(custom_wallpaper("/tmp").is_err());
         let png = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/mouse-black.png");
         let w = custom_wallpaper(png).expect("bundled png decodes");
-        assert_eq!(w.sharp.size().width, 360);
+        // expected size comes from the file's own IHDR header, so swapping the artwork can't break this
+        let bytes = std::fs::read(png).unwrap();
+        let be32 = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((w.sharp.size().width, w.sharp.size().height), (be32(16), be32(20)));
     }
 
     #[test]

@@ -64,7 +64,8 @@ export struct ScanVM {
     name: string,       // spec name, or the kernel product string
     vidpid: string,     // "373B:1085"
     link: LinkKind,
-    detail: string,     // e.g. "2 hidraw"
+    chip: string,       // receiver family, e.g. "1K dongle"; may be empty
+    ifaces: int,        // hidraw nodes with this VID:PID
     supported: bool,
     spec-index: int,    // index into the Rust registry (supported only)
     pinned: bool,

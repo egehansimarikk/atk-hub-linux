@@ -60,16 +60,16 @@ pub fn parse(desc: &[u8]) -> Vec<Collection> {
         match typ {
             // Main
             0 => {
-                let bits = g.report_size * g.report_count;
+                let bits = g.report_size.saturating_mul(g.report_count);
                 match tag {
                     0x8 | 0x9 | 0xB => {
                         if let Some(c) = out.last_mut() {
                             if depth > 0 {
                                 let e = c.reports.entry(g.report_id).or_default();
                                 match tag {
-                                    0x8 => e.input_bits += bits,
-                                    0x9 => e.output_bits += bits,
-                                    _ => e.feature_bits += bits,
+                                    0x8 => e.input_bits = e.input_bits.saturating_add(bits),
+                                    0x9 => e.output_bits = e.output_bits.saturating_add(bits),
+                                    _ => e.feature_bits = e.feature_bits.saturating_add(bits),
                                 }
                             }
                         }

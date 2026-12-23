@@ -898,12 +898,12 @@ fn apply_scan(ui: &AppWindow, res: std::io::Result<Vec<devices::ScanEntry>>) {
                         devices::Found::Unsupported if !e.hid_name.is_empty() => (e.hid_name.clone(), "", -1, false),
                         devices::Found::Unsupported => ("ATK / VXE".to_string(), "", -1, false),
                     };
-                    let detail = if chip.is_empty() { format!("{} hidraw", e.nodes) } else { format!("{chip} · {} hidraw", e.nodes) };
                     ScanVM {
                         name: name.into(),
                         vidpid: devices::vid_pid(e.vid, e.pid).into(),
                         link: link_kind(ConnectionKind::from_ids(e.vid, e.pid)),
-                        detail: detail.into(),
+                        chip: chip.into(),
+                        ifaces: e.nodes as i32,
                         supported,
                         spec_index: idx,
                         pinned: supported && devices::spec_key(&devices::SUPPORTED[idx as usize]) == devices::spec_key(pinned),

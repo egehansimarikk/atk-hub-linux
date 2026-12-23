@@ -762,7 +762,7 @@ export component AppWindow inherits Window {
         clicked => { root.add-open = false; }
     }
     if root.add-open: Rectangle {
-        width: min(400px, root.width - 32px);
+        width: min(460px, root.width - 32px);
         // slack for messages that may wrap onto a second line
         height: dlg-col.preferred-height + (AppState.scan-results.length == 0 ? 28px : 0px);
         x: (root.width - self.width) / 2;
@@ -846,7 +846,7 @@ export component AppWindow inherits Window {
                                 width: 70px;
                             }
                             GlassText {
-                                text: r.supported ? r.detail : r.detail + " · " + I18n.t("Desteklenmiyor", "Not supported yet");
+                                text: (r.chip == "" ? "" : r.chip + " · ") + r.ifaces + " " + I18n.t("arayüz", "iface") + (r.supported ? "" : " · " + I18n.t("Desteklenmiyor", "Not supported yet"));
                                 font-size: 12px;
                                 color: r.supported ? Tone.muted : Tone.warn;
                                 overflow: elide;

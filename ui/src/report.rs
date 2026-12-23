@@ -6,9 +6,11 @@
 //! directories are left out.
 
 use crate::devices;
+use atk_hub_core::descriptor;
 use atk_hub_core::discover::{self, ConnectionKind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 const MAX_FIELD: usize = 300;
 
@@ -22,6 +24,48 @@ pub struct Node {
     pub node: String,
     /// `input1`: the USB interface part of `HID_PHYS`, without the bus path.
     pub interface: String,
+    /// Parsed `report_descriptor`, or why it could not be read.
+    pub descriptor: Result<Descriptor, String>,
+}
+
+/// What a report says about one HID report descriptor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Descriptor {
+    /// Raw length in bytes.
+    pub len: usize,
+    /// Top-level `(usage page, usage)` pairs, in descriptor order.
+    pub usages: Vec<(u32, u32)>,
+    /// Report ID -> declared inside a vendor-defined (0xFF00..=0xFFFF) top-level collection.
+    pub report_ids: BTreeMap<u8, bool>,
+}
+
+/// Never fails: a truncated or malformed descriptor yields whatever could be decoded.
+fn parse_descriptor(raw: &[u8]) -> Descriptor {
+    let mut d = Descriptor { len: raw.len(), ..Default::default() };
+    for c in descriptor::parse(raw) {
+        d.usages.push((c.usage_page, c.usage));
+        let vendor = (0xFF00..=0xFFFF).contains(&c.usage_page);
+        // ID 0 is the parser's "no report IDs used"
+        for id in c.reports.into_keys().filter(|id| *id != 0) {
+            *d.report_ids.entry(id).or_default() |= vendor;
+        }
+    }
+    d
+}
+
+/// Fixed English text, without the path or the errno of the original error.
+fn descriptor_error(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission denied",
+        std::io::ErrorKind::NotFound => "not found",
+        _ => "read error",
+    }
+    .into()
+}
+
+/// Reads one sysfs `report_descriptor` file; never a `/dev/hidraw*` node.
+fn read_descriptor(path: &Path) -> Result<Descriptor, String> {
+    std::fs::read(path).map(|raw| parse_descriptor(&raw)).map_err(|e| descriptor_error(&e))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,6 +92,7 @@ pub fn collect(last_read: String, state: String, error: String) -> Input {
                     vid: n.vid,
                     pid: n.pid,
                     interface: n.phys.rsplit_once('/').map(|(_, i)| i.to_string()).unwrap_or_default(),
+                    descriptor: read_descriptor(&Path::new("/sys/class/hidraw").join(&n.name).join("device/report_descriptor")),
                     hid_name: n.hid_name,
                     node: n.name,
                 })
@@ -123,6 +168,22 @@ fn code(text: &str) -> String {
     }
 }
 
+fn write_descriptor(out: &mut String, label: &str, descriptor: &Result<Descriptor, String>) {
+    let d = match descriptor {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = writeln!(out, "    - {}: unavailable ({e})", code(label));
+            return;
+        }
+    };
+    let list = |items: Vec<String>, empty: &str| if items.is_empty() { empty.to_string() } else { code(&items.join(", ")) };
+    let usages = d.usages.iter().map(|(page, usage)| format!("0x{page:04X}:0x{usage:04X}")).collect();
+    let ids = d.report_ids.iter().map(|(id, vendor)| format!("0x{id:02X}{}", if *vendor { " (vendor)" } else { "" })).collect();
+    let _ = writeln!(out, "    - {}: {} bytes", code(label), d.len);
+    let _ = writeln!(out, "      - Usage Page:Usage: {}", list(usages, "none found"));
+    let _ = writeln!(out, "      - Report IDs: {}", list(ids, "none"));
+}
+
 pub fn build(i: &Input) -> String {
     let safe = |s: &str| code(&redact(s, &i.home, &i.user));
     let mut out = String::from("### ATK Hub Linux device report\n\n");
@@ -151,13 +212,17 @@ pub fn build(i: &Input) -> String {
             Some(ConnectionKind::Wired) => "wired (USB cable)",
             None => "unknown",
         };
-        let ifaces: Vec<String> =
-            nodes.iter().map(|n| if n.interface.is_empty() { n.node.clone() } else { format!("{} ({})", n.node, n.interface) }).collect();
+        let label = |n: &Node| if n.interface.is_empty() { n.node.clone() } else { format!("{} ({})", n.node, n.interface) };
+        let ifaces: Vec<String> = nodes.iter().map(|n| label(n)).collect();
         let _ = writeln!(out, "- **{}**", devices::vid_pid(vid, pid));
         let _ = writeln!(out, "  - HID_NAME: {}", safe(&nodes[0].hid_name));
         let _ = writeln!(out, "  - Support: {}", if devices::find(vid, pid).is_some() { "supported" } else { "not supported yet" });
         let _ = writeln!(out, "  - Connection: {link}");
         let _ = writeln!(out, "  - hidraw interfaces: {} · {}", nodes.len(), code(&ifaces.join(", ")));
+        out.push_str("  - HID report descriptors:\n");
+        for n in nodes {
+            write_descriptor(&mut out, &label(n), &n.descriptor);
+        }
     }
     out
 }
@@ -167,7 +232,79 @@ mod tests {
     use super::*;
 
     fn node(vid: u32, pid: u32, name: &str, n: &str, i: &str) -> Node {
-        Node { vid, pid, hid_name: name.into(), node: n.into(), interface: i.into() }
+        Node { vid, pid, hid_name: name.into(), node: n.into(), interface: i.into(), descriptor: Err("not found".into()) }
+    }
+
+    /// Boot mouse without report IDs.
+    const MOUSE: &[u8] = &[
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x75, 0x08, 0x95, 0x03, 0x81, 0x02, 0xC0, 0xC0,
+    ];
+    /// Keyboard (ID 6), then a vendor collection 0xFF02:0x0002 (ID 8, 16 bytes in and out).
+    const KEYBOARD_VENDOR: &[u8] = &[
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x06, 0x75, 0x08, 0x95, 0x08, 0x81, 0x00, 0xC0, //
+        0x06, 0x02, 0xFF, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x08, 0x75, 0x08, 0x95, 0x10, 0x81, 0x02, 0x91, 0x02, 0xC0,
+    ];
+
+    #[test]
+    fn descriptor_usages_are_top_level_only() {
+        assert_eq!(parse_descriptor(MOUSE).usages, [(0x0001, 0x0002)]);
+        assert_eq!(parse_descriptor(KEYBOARD_VENDOR).usages, [(0x0001, 0x0006), (0xFF02, 0x0002)]);
+    }
+
+    #[test]
+    fn descriptor_report_ids_mark_the_vendor_page() {
+        assert!(parse_descriptor(MOUSE).report_ids.is_empty(), "no report IDs declared");
+        let d = parse_descriptor(KEYBOARD_VENDOR);
+        assert_eq!(d.report_ids.into_iter().collect::<Vec<_>>(), [(0x06, false), (0x08, true)]);
+        assert_eq!(d.len, 33);
+    }
+
+    #[test]
+    fn empty_and_malformed_descriptors_do_not_panic() {
+        assert_eq!(parse_descriptor(&[]), Descriptor::default());
+        // every truncation of a valid descriptor
+        for n in 0..KEYBOARD_VENDOR.len() {
+            assert_eq!(parse_descriptor(&KEYBOARD_VENDOR[..n]).len, n);
+        }
+        // stray end-collection and pop, long item running past the end
+        assert!(parse_descriptor(&[0xC0, 0xB4, 0xFE, 0xFF, 0x00, 0x01]).usages.is_empty());
+        // report size * count overflows u32
+        let huge = [0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x77, 0xFF, 0xFF, 0xFF, 0xFF, 0x97, 0xFF, 0xFF, 0xFF, 0xFF, 0x81, 0x02, 0x81, 0x02, 0xC0];
+        assert_eq!(parse_descriptor(&huge).usages, [(1, 2)]);
+    }
+
+    #[test]
+    fn missing_descriptor_file_is_an_error_text() {
+        assert_eq!(read_descriptor(Path::new("/nonexistent/report_descriptor")), Err("not found".into()));
+        assert_eq!(descriptor_error(&std::io::ErrorKind::PermissionDenied.into()), "permission denied");
+    }
+
+    #[test]
+    fn report_lists_descriptor_metadata_per_interface() {
+        let mut nodes = vec![
+            node(0x373B, 0x2222, "Future", "hidraw3", "input0"),
+            node(0x373B, 0x2222, "Future", "hidraw4", "input1"),
+            node(0x373B, 0x2222, "Future", "hidraw5", "input2"),
+            node(0x373B, 0x2222, "Future", "hidraw6", ""),
+        ];
+        nodes[0].descriptor = Ok(parse_descriptor(MOUSE));
+        nodes[1].descriptor = Ok(parse_descriptor(KEYBOARD_VENDOR));
+        nodes[2].descriptor = Err("permission denied".into());
+        nodes[3].descriptor = Ok(Descriptor::default());
+        let r = build(&Input { nodes, ..Default::default() });
+        let want = "  - HID report descriptors:
+    - `hidraw3 (input0)`: 24 bytes
+      - Usage Page:Usage: `0x0001:0x0002`
+      - Report IDs: none
+    - `hidraw4 (input1)`: 33 bytes
+      - Usage Page:Usage: `0x0001:0x0006, 0xFF02:0x0002`
+      - Report IDs: `0x06, 0x08 (vendor)`
+    - `hidraw5 (input2)`: unavailable (permission denied)
+    - `hidraw6`: 0 bytes
+      - Usage Page:Usage: none found
+      - Report IDs: none
+";
+        assert!(r.ends_with(want), "{r}");
     }
 
     #[test]
